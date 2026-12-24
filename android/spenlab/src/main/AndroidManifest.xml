@@ -76,5 +76,14 @@
                 <action android:name="com.excalidraw.spenlab.ACTION_AUTOMATION_TRIGGER" />
             </intent-filter>
         </receiver>
+
+        <!-- Shizuku Provider (No-Root ADB/Shell privilege bridge) -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

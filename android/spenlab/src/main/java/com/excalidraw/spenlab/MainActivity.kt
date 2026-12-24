@@ -142,15 +142,18 @@ class MainActivity : ComponentActivity() {
         }
 
         LabEventStore.init(this)
+        ShizukuSPenBridge.init(this)
         handleIncomingIntent(intent, isNewIntent = false)
 
         setContent {
             MaterialTheme(colorScheme = LabColorScheme) {
                 val state by LabEventStore.state.collectAsState()
+                val shizukuState by ShizukuSPenBridge.shizukuState.collectAsState()
                 val currentTick = refreshTick
 
                 SPenLabApp(
                     state = state,
+                    shizukuState = shizukuState,
                     refreshTick = currentTick,
                     liveStylusReadout = liveStylusReadout,
                     onStylusProbeEvent = { readout, logTitle, logDetail ->
@@ -186,6 +189,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ShizukuSPenBridge.refreshStatus()
         refreshTick++
     }
 
@@ -430,6 +434,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SPenLabApp(
     state: LabState,
+    shizukuState: ShizukuUiState,
     refreshTick: Int,
     liveStylusReadout: String,
     onStylusProbeEvent: (readout: String, logTitle: String?, logDetail: String?) -> Unit,
@@ -470,7 +475,7 @@ private fun SPenLabApp(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "S Pen Launch Lab",
+                                text = "S Pen Launch Lab v${BuildConfig.VERSION_NAME}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -540,7 +545,7 @@ private fun SPenLabApp(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
-                    label = { Text("Cách 1") }
+                    label = { Text("Shizuku") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
@@ -552,7 +557,7 @@ private fun SPenLabApp(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Rounded.Draw, contentDescription = null) },
-                    label = { Text("Cách 3") }
+                    label = { Text("Test bút") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
@@ -576,8 +581,9 @@ private fun SPenLabApp(
                 .background(MaterialTheme.colorScheme.surfaceContainer)
         ) {
             when (selectedTab) {
-                0 -> Method1BroadcastTab(
+                0 -> Method1ShizukuAndBroadcastTab(
                     state = state,
+                    shizukuState = shizukuState,
                     refreshTick = refreshTick,
                     context = context,
                     onToggleService = onToggleService,
@@ -620,8 +626,9 @@ private fun SPenLabApp(
 }
 
 @Composable
-private fun Method1BroadcastTab(
+private fun Method1ShizukuAndBroadcastTab(
     state: LabState,
+    shizukuState: ShizukuUiState,
     refreshTick: Int,
     context: Context,
     onToggleService: (Boolean) -> Unit,
@@ -658,11 +665,136 @@ private fun Method1BroadcastTab(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Primary card for Evolution X / AOSP Android 16 (No Root): Shizuku Kernel evdev
         SectionCard(
-            title = "Cách 1: Broadcast com.samsung.pen.INSERT",
-            subtitle = "Chạy dịch vụ ngầm siêu nhẹ lắng nghe sự kiện rút bút thật của phần cứng Samsung."
+            title = "Shizuku Kernel S Pen (Evolution X 16 — Không Root)",
+            subtitle = "Đọc thẳng công tắc phần cứng EV_SW (SW_PEN_INSERTED) bằng quyền shell của Shizuku và gọi mở app tức thì."
         ) {
-            // Live pen state badge
+            StatusMetricRow(
+                "Trạng thái Shizuku",
+                if (shizukuState.binderAlive) "ĐANG CHẠY (UID ${shizukuState.shizukuUid})" else "Chưa chạy — mở app Shizuku bấm Start",
+                shizukuState.binderAlive
+            )
+            StatusMetricRow(
+                "Quyền Shizuku & Shell Service",
+                when {
+                    shizukuState.userServiceBound -> "ĐÃ KẾT NỐI SẴN SÀNG"
+                    shizukuState.permissionGranted -> "Đã cấp quyền (đang bind...)"
+                    else -> "Chưa cấp quyền"
+                },
+                shizukuState.userServiceBound
+            )
+            if (shizukuState.activeEvdevNode.isNotBlank()) {
+                StatusMetricRow("Đang nghe node", shizukuState.activeEvdevNode, true)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (!shizukuState.permissionGranted) {
+                            ShizukuSPenBridge.requestPermission()
+                        } else {
+                            ShizukuSPenBridge.bindUserService()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        if (!shizukuState.permissionGranted) "1. Cấp quyền Shizuku" else "Kết nối lại",
+                        maxLines = 1
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { ShizukuSPenBridge.probeHardwareAsync() },
+                    enabled = shizukuState.userServiceBound,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("2. Quét phần cứng", maxLines = 1)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            SwitchRow(
+                title = "3. Bật nghe rút S Pen qua Shizuku (getevent)",
+                subtitle = if (shizukuState.isWatchingEvdev) {
+                    "ĐANG NGHE — thu nhỏ app rồi thử rút S Pen ra!"
+                } else {
+                    "Đọc thẳng interrupt kernel (~0ms, không tốn pin)"
+                },
+                checked = shizukuState.isWatchingEvdev,
+                onCheckedChange = { enable ->
+                    if (enable && !state.isServiceRunning) {
+                        // Keep a tiny foreground service alive so Android 16 doesn't freeze our process in background
+                        onToggleService(true)
+                    }
+                    ShizukuSPenBridge.setWatching(enable)
+                }
+            )
+
+            SwitchRow(
+                title = "Tự mở App ngay khi rút bút (am start)",
+                subtitle = "Dùng quyền shell mở app ngay cả khi đang ở màn hình khác",
+                checked = shizukuState.autoLaunchViaShizuku,
+                onCheckedChange = { ShizukuSPenBridge.setAutoLaunchViaShizuku(it) }
+            )
+
+            SwitchRow(
+                title = "Đánh thức màn hình nếu đang tắt",
+                subtitle = "Gửi KEYCODE_WAKEUP trước khi mở app",
+                checked = shizukuState.wakeScreenOnDetach,
+                onCheckedChange = { ShizukuSPenBridge.setWakeScreenOnDetach(it) }
+            )
+
+            SwitchRow(
+                title = "Đảo cực tín hiệu (0 ↔ 1)",
+                subtitle = "Bật nếu thấy cắm bút vào lại mở app thay vì rút bút ra",
+                checked = shizukuState.invertPolarity,
+                onCheckedChange = { ShizukuSPenBridge.setInvertPolarity(it) }
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            Text("App đích mở ra khi rút S Pen:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = state.launchTarget == LaunchTarget.EXCALIDRAW_CLONE,
+                    onClick = { LabEventStore.setLaunchTarget(context, LaunchTarget.EXCALIDRAW_CLONE) },
+                    label = {
+                        Text(if (excalidrawPkg != null) "Excalidraw Sketch ✓" else "Excalidraw (chưa cài)")
+                    }
+                )
+                FilterChip(
+                    selected = state.launchTarget == LaunchTarget.SELF_LAB,
+                    onClick = { LabEventStore.setLaunchTarget(context, LaunchTarget.SELF_LAB) },
+                    label = { Text("S Pen Lab (đo ms)") }
+                )
+            }
+
+            if (shizukuState.lastProbeOutput.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = shizukuState.lastProbeOutput.trim(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        }
+
+        SectionCard(
+            title = "Trạng thái khe S Pen & Broadcast dự phòng (One UI)",
+            subtitle = "Theo dõi số lần bắt được sự kiện rút/cắm bút."
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -676,8 +808,8 @@ private fun Method1BroadcastTab(
                     Text("Trạng thái khe S Pen", style = MaterialTheme.typography.labelSmall)
                     Text(
                         text = when (state.penSlotState) {
-                            PenSlotState.DETACHED -> "ĐÃ RÚT BÚT (penInsert=false)"
-                            PenSlotState.INSERTED -> "ĐANG GẮN TRONG MÁY (true)"
+                            PenSlotState.DETACHED -> "ĐÃ RÚT BÚT (DETACHED)"
+                            PenSlotState.INSERTED -> "ĐANG GẮN TRONG MÁY (INSERTED)"
                             PenSlotState.UNKNOWN -> "Chưa nhận sự kiện — hãy rút/cắm bút"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -692,48 +824,6 @@ private fun Method1BroadcastTab(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            SwitchRow(
-                title = "Bật dịch vụ nghe rút S Pen",
-                subtitle = if (state.isServiceRunning) "ĐANG CHẠY — thu nhỏ app rồi thử rút bút!" else "Đang tắt",
-                checked = state.isServiceRunning,
-                onCheckedChange = onToggleService
-            )
-
-            SwitchRow(
-                title = "Tự mở App khi rút bút (penInsert=false)",
-                subtitle = "Cần bật quyền 'Xuất hiện trên cùng' bên dưới để vượt BAL Android 10–16",
-                checked = state.autoLaunchOnDetach,
-                onCheckedChange = { LabEventStore.setAutoLaunchOnDetach(context, it) }
-            )
-
-            SwitchRow(
-                title = "Đánh thức màn hình khóa (FullScreenIntent)",
-                subtitle = "Bật thông báo toàn màn hình khi rút bút lúc màn hình đang tắt/khóa",
-                checked = state.useFullScreenIntentOnLock,
-                onCheckedChange = { LabEventStore.setUseFullScreenIntentOnLock(context, it) }
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-
-            Text("App đích mở ra khi rút S Pen:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = state.launchTarget == LaunchTarget.SELF_LAB,
-                    onClick = { LabEventStore.setLaunchTarget(context, LaunchTarget.SELF_LAB) },
-                    label = { Text("S Pen Lab (đo độ trễ)") }
-                )
-                FilterChip(
-                    selected = state.launchTarget == LaunchTarget.EXCALIDRAW_CLONE,
-                    onClick = { LabEventStore.setLaunchTarget(context, LaunchTarget.EXCALIDRAW_CLONE) },
-                    label = {
-                        Text(if (excalidrawPkg != null) "Excalidraw Sketch ✓" else "Excalidraw (chưa cài)")
-                    }
-                )
-            }
-
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
@@ -742,7 +832,7 @@ private fun Method1BroadcastTab(
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Test giả lập rút bút", maxLines = 1)
+                    Text("Test giả lập", maxLines = 1)
                 }
                 if (excalidrawPkg != null) {
                     OutlinedButton(onClick = onOpenExcalidraw) {
@@ -753,21 +843,13 @@ private fun Method1BroadcastTab(
         }
 
         SectionCard(
-            title = "Quyền cần bật để Cách 1 chạy khi thu nhỏ app",
-            subtitle = "Bấm vào từng dòng còn đỏ để mở thẳng trang cấp quyền."
+            title = "Quyền giữ dịch vụ chạy bền trên Android 16",
+            subtitle = "Chỉ cần bật Thông báo & Không giới hạn pin để Shizuku listener không bị đóng băng."
         ) {
-            PermissionRow("1. Thông báo (chạy Foreground Service)", notifOk, onRequestNotifications)
-            PermissionRow("2. Xuất hiện trên cùng (vượt chặn mở app nền)", overlayOk, onOpenOverlaySettings)
-            PermissionRow("3. Không giới hạn pin (tránh One UI kill ngầm)", batteryOk, onRequestBatteryIgnore)
-            PermissionRow("4. Full-Screen Intent (bật khi màn hình tắt)", fsiOk, onOpenFullScreenIntentSettings)
-
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onOpenSamsungSPenSettings,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Mở Cài đặt S Pen (nên đặt 'Khi tháo S Pen → Không làm gì')")
-            }
+            PermissionRow("1. Thông báo (giữ Foreground Service)", notifOk, onRequestNotifications)
+            PermissionRow("2. Không giới hạn pin (tránh đóng băng nền)", batteryOk, onRequestBatteryIgnore)
+            PermissionRow("3. Xuất hiện trên cùng (tùy chọn)", overlayOk, onOpenOverlaySettings)
+            PermissionRow("4. Full-Screen Intent (tùy chọn)", fsiOk, onOpenFullScreenIntentSettings)
         }
     }
 }

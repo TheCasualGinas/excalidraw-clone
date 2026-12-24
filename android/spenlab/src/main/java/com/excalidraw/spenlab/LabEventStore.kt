@@ -193,7 +193,12 @@ object LabEventStore {
         sb.appendLine("Permissions: Overlay=$overlayOk | Notif=$notifOk | BatteryUnrestricted=$batteryOk | FullScreenIntent=$fsiOk")
         sb.appendLine("Method 2 (ROLE_NOTES): available=$roleAvail | held=$roleHeld")
         sb.appendLine("Method 1 (Service): running=${st.isServiceRunning} | broadcasts=${st.receivedBroadcastCount} | lastPenState=${st.penSlotState}")
+        val sh = ShizukuSPenBridge.shizukuState.value
+        sb.appendLine("Shizuku: alive=${sh.binderAlive} | perm=${sh.permissionGranted} | uid=${sh.shizukuUid} | bound=${sh.userServiceBound} | watching=${sh.isWatchingEvdev} (${sh.activeEvdevNode})")
         sb.appendLine("Excalidraw Sketch installed: $excalidrawPkg")
+        if (sh.lastProbeOutput.isNotBlank()) {
+            sb.appendLine(sh.lastProbeOutput.trim())
+        }
         sb.appendLine("--- Event Timeline (newest first) ---")
         if (st.events.isEmpty()) {
             sb.appendLine("(Chưa có sự kiện nào)")
