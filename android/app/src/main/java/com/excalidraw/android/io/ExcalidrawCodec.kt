@@ -16,10 +16,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -43,8 +42,9 @@ data class NativeProjectEnvelope(
 
 /**
  * Codec handling:
- * 1. Lossless native layered project JSON (preserves layer names, zIndex, visibility, lock, opacity).
- * 2. Spec-compliant Excalidraw v2 (.excalidraw) export flattening visible layers in ascending zIndex order.
+ * 1. Lossless native layered project JSON (preserves layers, images, canvasMode, canvasPattern).
+ * 2. Spec-compliant Excalidraw v2 (.excalidraw) export flattening visible layers in ascending zIndex order
+ *    (including embedded image binaries in `files`).
  * 3. Universal import supporting both native layered projects and standard .excalidraw v2 files.
  */
 object ExcalidrawCodec {
@@ -55,28 +55,24 @@ object ExcalidrawCodec {
         encodeDefaults = true
     }
 
-    /**
-     * Serializes the full multi-layer project with zero information loss.
-     */
     fun exportNativeProject(document: SketchDocument): String {
         return json.encodeToString(NativeProjectEnvelope(document = document))
     }
 
-    /**
-     * Exports a standard Excalidraw v2 (.excalidraw) JSON string.
-     * Flattens all currently visible layers strictly in ascending zIndex order (bottom -> top)
-     * and applies each layer's opacity onto its elements.
-     */
     fun exportToExcalidrawV2(document: SketchDocument): String {
         val now = System.currentTimeMillis()
         val flattened = document.flattenVisibleElements()
+        val imageFiles = LinkedHashMap<String, SketchElement.Image>()
 
         val root = buildJsonObject {
             put("type", "excalidraw")
             put("version", 2)
-            put("source", "https://github.com/excalidraw/excalidraw")
+            put("source", "https://github.com/TheCasualGinas/excalidraw-clone")
             put("elements", buildJsonArray {
                 flattened.forEachIndexed { orderIdx, (layer, element) ->
+                    if (element is SketchElement.Image) {
+                        imageFiles[element.id] = element
+                    }
                     val effectiveOpacityPct = ((element.opacity * layer.opacity) * 100f)
                         .roundToInt()
                         .coerceIn(0, 100)
@@ -87,38 +83,44 @@ object ExcalidrawCodec {
                 put("gridSize", JsonNull)
                 put("viewBackgroundColor", ExcalidrawPalette.colorIntToHex(document.backgroundColor))
             })
-            put("files", buildJsonObject {})
+            put("files", buildJsonObject {
+                imageFiles.forEach { (fileId, img) ->
+                    put(fileId, buildJsonObject {
+                        put("mimeType", img.mimeType)
+                        put("id", fileId)
+                        put("dataURL", "data:${img.mimeType};base64,${img.imageDataBase64}")
+                        put("created", now)
+                        put("lastRetrieved", now)
+                    })
+                }
+            })
         }
 
         return json.encodeToString(JsonObject.serializer(), root)
     }
 
-    /**
-     * Imports either a native layered project JSON or a standard .excalidraw v2 JSON file.
-     */
     fun importFromJson(rawJson: String): SketchDocument {
         val element = json.parseToJsonElement(rawJson)
         val obj = element.jsonObject
 
-        // 1. Native layered project format (exact layer preservation)
         val format = obj["format"]?.jsonPrimitive?.content
         if (format == NativeProjectEnvelope.FORMAT_ID) {
             val envelope = json.decodeFromString<NativeProjectEnvelope>(rawJson)
             return envelope.document
         }
 
-        // 2. Standard Excalidraw v2 JSON
         val appState = obj["appState"]?.jsonObject
         val bgHex = appState?.get("viewBackgroundColor")?.jsonPrimitive?.content ?: "#fafafa"
         val bgColor = ExcalidrawPalette.hexToColorInt(bgHex, ExcalidrawPalette.LIGHT_BG)
         val isDark = isColorDark(bgColor)
+        val filesObj = obj["files"]?.jsonObject
 
         val rawElements = obj["elements"]?.jsonArray ?: JsonArray(emptyList())
         val parsedElements = mutableListOf<SketchElement>()
         for (item in rawElements) {
             val elObj = item as? JsonObject ?: continue
             if (elObj["isDeleted"]?.jsonPrimitive?.booleanOrNull == true) continue
-            decodeExcalidrawElement(elObj)?.let { parsedElements.add(it) }
+            decodeExcalidrawElement(elObj, filesObj)?.let { parsedElements.add(it) }
         }
 
         val layerId = newElementId()
@@ -267,18 +269,33 @@ object ExcalidrawCodec {
                     put("text", element.text)
                     put("originalText", element.text)
                     put("fontSize", element.fontSize.toDouble())
-                    put("fontFamily", 1) // Virgil hand-drawn
+                    put("fontFamily", 1)
                     put("textAlign", "left")
                     put("verticalAlign", "top")
                     put("containerId", JsonNull)
                     put("autoResize", true)
                     put("lineHeight", 1.25)
                 }
+
+                is SketchElement.Image -> {
+                    put("type", "image")
+                    put("backgroundColor", "transparent")
+                    put("fillStyle", "solid")
+                    put("strokeStyle", "solid")
+                    put("roundness", JsonNull)
+                    put("status", "saved")
+                    put("fileId", element.id)
+                    put("scale", buildJsonArray {
+                        add(JsonPrimitive(1))
+                        add(JsonPrimitive(1))
+                    })
+                    put("crop", JsonNull)
+                }
             }
         }
     }
 
-    private fun decodeExcalidrawElement(obj: JsonObject): SketchElement? {
+    private fun decodeExcalidrawElement(obj: JsonObject, filesObj: JsonObject?): SketchElement? {
         val type = obj["type"]?.jsonPrimitive?.content ?: return null
         val id = obj["id"]?.jsonPrimitive?.content ?: newElementId()
         val x = obj["x"]?.jsonPrimitive?.floatOrNull ?: 0f
@@ -400,6 +417,28 @@ object ExcalidrawCodec {
                     text = text,
                     fontSize = fontSize,
                     strokeColor = strokeColor,
+                    opacity = opacity,
+                    seed = seed
+                )
+            }
+
+            "image" -> {
+                val fileId = obj["fileId"]?.jsonPrimitive?.content ?: return null
+                val fileEntry = filesObj?.get(fileId)?.jsonObject ?: return null
+                val dataUrl = fileEntry["dataURL"]?.jsonPrimitive?.content ?: return null
+                val commaIdx = dataUrl.indexOf(',')
+                if (commaIdx < 0) return null
+                val header = dataUrl.substring(0, commaIdx)
+                val mime = header.removePrefix("data:").substringBefore(";").ifBlank { "image/png" }
+                val b64 = dataUrl.substring(commaIdx + 1)
+                SketchElement.Image(
+                    id = id,
+                    x = x,
+                    y = y,
+                    width = max(width, 32f),
+                    height = max(height, 32f),
+                    imageDataBase64 = b64,
+                    mimeType = mime,
                     opacity = opacity,
                     seed = seed
                 )

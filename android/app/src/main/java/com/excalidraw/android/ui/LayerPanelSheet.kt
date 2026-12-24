@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
@@ -86,6 +87,7 @@ fun LayerPanelSheet(
     renderThumbnail: (Layer) -> Bitmap,
     onDismiss: () -> Unit,
     onAddLayer: () -> Unit,
+    onInsertImageClick: () -> Unit,
     onSelectLayer: (String) -> Unit,
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
@@ -137,7 +139,7 @@ fun LayerPanelSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Layers (${displayLayers.size})",
                         style = MaterialTheme.typography.titleMedium,
@@ -150,18 +152,37 @@ fun LayerPanelSheet(
                     )
                 }
 
-                FilledTonalButton(
-                    onClick = onAddLayer,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Thêm Layer",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Thêm", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            onDismiss()
+                            onInsertImageClick()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = "Chèn ảnh",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Ảnh", style = MaterialTheme.typography.labelLarge)
+                    }
+
+                    FilledTonalButton(
+                        onClick = onAddLayer,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Thêm Layer",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text("Thêm", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
 

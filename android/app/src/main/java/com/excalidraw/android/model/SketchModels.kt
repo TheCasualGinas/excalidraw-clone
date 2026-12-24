@@ -41,6 +41,30 @@ enum class FillStyle {
     HACHURE
 }
 
+@Serializable
+enum class CanvasMode {
+    INFINITE,
+    PAGE
+}
+
+@Serializable
+enum class CanvasPattern {
+    DOTTED,
+    LINES,
+    SQUARE,
+    BLANK;
+
+    fun coerceFor(mode: CanvasMode): CanvasPattern =
+        if (mode == CanvasMode.INFINITE && this == LINES) DOTTED else this
+
+    companion object {
+        fun availableFor(mode: CanvasMode): List<CanvasPattern> = when (mode) {
+            CanvasMode.PAGE -> listOf(DOTTED, LINES, SQUARE, BLANK)
+            CanvasMode.INFINITE -> listOf(DOTTED, SQUARE, BLANK)
+        }
+    }
+}
+
 enum class InputMode {
     /** S Pen draws; finger pans & pinches to zoom (palm-safe default). */
     SPEN_PRIORITY,
@@ -318,6 +342,32 @@ sealed class SketchElement {
         override fun translated(dx: Float, dy: Float): Text =
             copy(x = x + dx, y = y + dy)
     }
+
+    @Serializable
+    @SerialName("image")
+    data class Image(
+        override val id: String = newElementId(),
+        override val x: Float,
+        override val y: Float,
+        override val width: Float,
+        override val height: Float,
+        /** Base64-encoded JPEG/PNG payload stored offline inside the document. */
+        val imageDataBase64: String,
+        val mimeType: String = "image/jpeg",
+        override val strokeColor: Int = 0x00000000,
+        override val strokeWidth: Float = 0f,
+        override val opacity: Float = 1f,
+        override val roughness: Int = 0,
+        override val seed: Int = Random.nextInt(1, Int.MAX_VALUE)
+    ) : SketchElement() {
+        override fun boundingBox(): Bounds = Bounds(x, y, x + max(width, 24f), y + max(height, 24f))
+
+        override fun translated(dx: Float, dy: Float): Image =
+            copy(x = x + dx, y = y + dy)
+
+        fun resized(newWidth: Float, newHeight: Float): Image =
+            copy(width = max(32f, newWidth), height = max(32f, newHeight))
+    }
 }
 
 @Serializable
@@ -338,6 +388,10 @@ data class SketchDocument(
     val title: String = "Untitled Sketch",
     val backgroundColor: Int = ExcalidrawPalette.LIGHT_BG,
     val isDarkTheme: Boolean = false,
+    val canvasMode: CanvasMode = CanvasMode.INFINITE,
+    val canvasPattern: CanvasPattern = CanvasPattern.DOTTED,
+    val pageWidth: Float = DEFAULT_PAGE_WIDTH,
+    val pageHeight: Float = DEFAULT_PAGE_HEIGHT,
     val layers: List<Layer> = listOf(
         Layer(id = "layer-1", name = "Layer 1", zIndex = 0)
     ),
@@ -348,6 +402,9 @@ data class SketchDocument(
 
     val activeLayer: Layer
         get() = layers.find { it.id == activeLayerId } ?: sortedLayers.last()
+
+    val effectivePattern: CanvasPattern
+        get() = canvasPattern.coerceFor(canvasMode)
 
     /**
      * Flattens visible layers in exact ascending zIndex order (bottom to top),
@@ -362,6 +419,12 @@ data class SketchDocument(
             }
         }
         return result
+    }
+
+    companion object {
+        // Portrait A4 proportion (1 : sqrt(2)), crisp on 412dp phones & tablets
+        const val DEFAULT_PAGE_WIDTH = 824f
+        const val DEFAULT_PAGE_HEIGHT = 1166f
     }
 }
 
@@ -384,6 +447,8 @@ data class ViewportState(
 object ExcalidrawPalette {
     const val LIGHT_BG: Int = 0xFFFAFAFA.toInt()
     const val DARK_BG: Int = 0xFF121212.toInt()
+    const val LIGHT_DESK_BG: Int = 0xFFE6E8EE.toInt()
+    const val DARK_DESK_BG: Int = 0xFF0A0A0E.toInt()
     const val ACCENT_INDIGO: Int = 0xFF6965DB.toInt()
 
     val strokeColors: List<Int> = listOf(
@@ -434,7 +499,6 @@ object ExcalidrawPalette {
                     (0xFF shl 24) or digits.toInt(16)
                 }
                 8 -> {
-                    // Excalidraw uses RRGGBBAA in CSS hex
                     val r = digits.substring(0, 2).toInt(16)
                     val g = digits.substring(2, 4).toInt(16)
                     val b = digits.substring(4, 6).toInt(16)

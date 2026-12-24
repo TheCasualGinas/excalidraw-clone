@@ -3,6 +3,8 @@ package com.excalidraw.android.io
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import com.excalidraw.android.model.Bounds
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.FillStyle
 import com.excalidraw.android.model.ShapeKind
@@ -21,6 +23,7 @@ import kotlin.math.sin
 
 /**
  * Exports visible layers composited in ascending zIndex order to PNG and standalone SVG.
+ * Respects Page Mode frame + pattern when active, and supports embedded SketchElement.Image.
  */
 object ExportEngine {
 
@@ -28,6 +31,9 @@ object ExportEngine {
     private const val DEFAULT_PADDING = 36f
 
     fun computeVisibleBounds(document: SketchDocument): Bounds {
+        if (document.canvasMode == CanvasMode.PAGE) {
+            return Bounds(0f, 0f, document.pageWidth, document.pageHeight)
+        }
         var combined: Bounds? = null
         for (layer in document.sortedLayers) {
             if (!layer.isVisible || layer.opacity <= 0.004f) continue
@@ -39,9 +45,6 @@ object ExportEngine {
         return combined?.expanded(DEFAULT_PADDING) ?: Bounds(0f, 0f, 800f, 1200f)
     }
 
-    /**
-     * Composites all visible layers in exact zIndex order with their opacities onto a crisp Bitmap.
-     */
     fun renderCompositeBitmap(
         document: SketchDocument,
         renderer: SketchRenderer,
@@ -65,6 +68,19 @@ object ExportEngine {
         canvas.save()
         canvas.scale(scale, scale)
         canvas.translate(-bounds.left, -bounds.top)
+
+        if (document.canvasMode == CanvasMode.PAGE) {
+            renderer.drawPageSheetWorld(
+                canvas = canvas,
+                pageWidth = document.pageWidth,
+                pageHeight = document.pageHeight,
+                backgroundColor = document.backgroundColor,
+                isDarkTheme = document.isDarkTheme,
+                pattern = document.effectivePattern,
+                drawShadow = false
+            )
+            canvas.clipRect(0f, 0f, document.pageWidth, document.pageHeight)
+        }
 
         for (layer in document.sortedLayers) {
             if (!layer.isVisible || layer.opacity <= 0.004f) continue
@@ -91,9 +107,6 @@ object ExportEngine {
         }
     }
 
-    /**
-     * Generates a clean standalone SVG preserving visible layer grouping (<g>) in zIndex order.
-     */
     fun exportToSvg(document: SketchDocument): String {
         val bounds = computeVisibleBounds(document)
         val w = max(bounds.width, 64f)
@@ -117,6 +130,10 @@ object ExportEngine {
             )
         )
 
+        if (document.canvasMode == CanvasMode.PAGE) {
+            appendPagePatternSvg(sb, document)
+        }
+
         for (layer in document.sortedLayers) {
             if (!layer.isVisible || layer.opacity <= 0.004f) continue
             sb.append(
@@ -137,6 +154,53 @@ object ExportEngine {
 
         sb.append("</svg>\n")
         return sb.toString()
+    }
+
+    private fun appendPagePatternSvg(sb: StringBuilder, doc: SketchDocument) {
+        val stroke = if (doc.isDarkTheme) "#ffffff" else "#334155"
+        when (doc.effectivePattern) {
+            CanvasPattern.BLANK -> Unit
+            CanvasPattern.DOTTED -> {
+                sb.append("  <g id=\"page-pattern-dotted\" fill=\"$stroke\" opacity=\"0.22\">\n")
+                var x = 32f
+                while (x < doc.pageWidth - 8f) {
+                    var y = 32f
+                    while (y < doc.pageHeight - 8f) {
+                        sb.append(String.format(Locale.US, "    <circle cx=\"%.1f\" cy=\"%.1f\" r=\"1.6\" />\n", x, y))
+                        y += 32f
+                    }
+                    x += 32f
+                }
+                sb.append("  </g>\n")
+            }
+
+            CanvasPattern.SQUARE -> {
+                sb.append("  <g id=\"page-pattern-square\" stroke=\"$stroke\" stroke-width=\"1\" opacity=\"0.14\">\n")
+                var x = 32f
+                while (x < doc.pageWidth) {
+                    sb.append(String.format(Locale.US, "    <line x1=\"%.1f\" y1=\"0\" x2=\"%.1f\" y2=\"%.1f\" />\n", x, x, doc.pageHeight))
+                    x += 32f
+                }
+                var y = 32f
+                while (y < doc.pageHeight) {
+                    sb.append(String.format(Locale.US, "    <line x1=\"0\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" />\n", y, doc.pageWidth, y))
+                    y += 32f
+                }
+                sb.append("  </g>\n")
+            }
+
+            CanvasPattern.LINES -> {
+                val lineColor = if (doc.isDarkTheme) "#ffffff" else "#3b82f6"
+                sb.append("  <g id=\"page-pattern-lines\" stroke=\"$lineColor\" stroke-width=\"1.1\" opacity=\"0.18\">\n")
+                var y = 76f
+                while (y < doc.pageHeight - 16f) {
+                    sb.append(String.format(Locale.US, "    <line x1=\"0\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" />\n", y, doc.pageWidth, y))
+                    y += 38f
+                }
+                sb.append(String.format(Locale.US, "    <line x1=\"72\" y1=\"0\" x2=\"72\" y2=\"%.1f\" stroke=\"#ef4444\" />\n", doc.pageHeight))
+                sb.append("  </g>\n")
+            }
+        }
     }
 
     private fun appendSvgElement(sb: StringBuilder, el: SketchElement) {
@@ -286,6 +350,16 @@ object ExportEngine {
                         )
                     )
                 }
+            }
+
+            is SketchElement.Image -> {
+                sb.append(
+                    String.format(
+                        Locale.US,
+                        "    <image x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" opacity=\"%.3f\" preserveAspectRatio=\"none\" href=\"data:%s;base64,%s\" />\n",
+                        el.x, el.y, el.width, el.height, opacity, el.mimeType, el.imageDataBase64
+                    )
+                )
             }
         }
     }

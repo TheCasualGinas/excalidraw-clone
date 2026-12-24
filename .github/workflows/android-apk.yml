@@ -32,29 +32,45 @@ jobs:
           distribution: "temurin"
           cache: "gradle"
 
+      - name: Extract app versionName
+        id: ver
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Run unit tests & build Release APK (R8 minified)
         run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
-      - name: Stage APK with release filename
-        run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/excalidraw-clone-v0.1.0-alpha.apk
+      - name: Stage APK with versioned filename
+        run: cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/excalidraw-clone-${{ steps.ver.outputs.tag }}.apk"
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: excalidraw-clone-apk
-          path: android/app/build/outputs/apk/release/excalidraw-clone-v0.1.0-alpha.apk
+          name: excalidraw-clone-${{ steps.ver.outputs.tag }}-apk
+          path: android/app/build/outputs/apk/release/excalidraw-clone-${{ steps.ver.outputs.tag }}.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APK to GitHub Release (latest)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v0.1.0-alpha >/dev/null 2>&1; then
-            gh release upload v0.1.0-alpha app/build/outputs/apk/release/excalidraw-clone-v0.1.0-alpha.apk --clobber
+          TAG="${{ steps.ver.outputs.tag }}"
+          APK="app/build/outputs/apk/release/excalidraw-clone-${TAG}.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --latest
           else
-            gh release create v0.1.0-alpha app/build/outputs/apk/release/excalidraw-clone-v0.1.0-alpha.apk \
+            gh release create "$TAG" "$APK" \
+              --latest \
               --target "${{ github.ref_name }}" \
-              --title "Excalidraw Clone Android v0.1.0-alpha" \
-              --notes "Bản Android native siêu nhẹ (~1.4 MB, Kotlin + Jetpack Compose) tối ưu cho S Pen và hệ thống Layer trên màn hình dọc 412dp."
+              --title "Excalidraw Clone Android ${TAG}" \
+              --notes "### Có gì mới trong ${TAG}
+- **Auto Update ngay trong app**: tự kiểm tra bản mới từ GitHub Releases, tải về và cài đè trực tiếp không cần tải thủ công.
+- **Chèn ảnh vào Layer hoặc tạo Layer mới**: hỗ trợ chọn ảnh từ máy, chỉnh độ mờ (opacity) linh hoạt và kéo góc tròn để phóng to/thu nhỏ giữ đúng tỉ lệ.
+- **Chế độ trang (Page Mode) & Vô hạn (Infinite Mode)**:
+  - **Page Mode**: hỗ trợ đầy đủ 4 pattern \`Dotted\`, \`Lines\`, \`Square\`, \`Blank\`.
+  - **Infinite Mode**: hỗ trợ \`Dotted\`, \`Square\`, \`Blank\` (đã bỏ \`Lines\`)."
           fi

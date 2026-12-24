@@ -13,3 +13,10 @@
 -keepclasseswithmembers class com.excalidraw.android.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.excalidraw.android.io.**$$serializer { *; }
+-keepclassmembers class com.excalidraw.android.io.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.excalidraw.android.io.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

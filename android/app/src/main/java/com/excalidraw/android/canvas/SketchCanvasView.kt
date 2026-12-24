@@ -2,12 +2,12 @@ package com.excalidraw.android.canvas
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import com.excalidraw.android.model.CanvasMode
 import com.excalidraw.android.model.FillStyle
 import com.excalidraw.android.model.InputMode
 import com.excalidraw.android.model.ShapeKind
@@ -20,23 +20,15 @@ import com.excalidraw.android.model.ViewportState
 import com.excalidraw.android.render.HitTest
 import com.excalidraw.android.render.LayerCacheManager
 import com.excalidraw.android.render.SketchRenderer
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
  * High-performance low-latency native Android View tailored for Samsung S Pen & stylus sketching.
- *
- * Input priority design:
- * - TOOL_TYPE_STYLUS: Draws/erases/shapes immediately using MotionEvent historical coalescing
- *   (120Hz/240Hz smooth curves) + requestUnbufferedDispatch() to eliminate input queue delay.
- * - S Pen Side Button (BUTTON_STYLUS_PRIMARY / SECONDARY): Holding side button instantaneously
- *   switches to Eraser (even while hovering or mid-session) and restores previous tool on release.
- * - TOOL_TYPE_ERASER: Automatic Eraser.
- * - TOOL_TYPE_FINGER:
- *   * In SPEN_PRIORITY mode (default): 1-finger pans, 2-finger pinch zooms/pans (zero palm marks).
- *   * In TOUCH_AND_SPEN mode: 1-finger draws (with palm-rejection cooldown after stylus activity),
- *     2-finger pinch zooms/pans.
+ * Supports Infinite Mode & Page Mode (dotted/lines/square/blank), 3-tier layer bitmap caching,
+ * S Pen side-button instant eraser, and Select move + resize handles (for Images & Shapes).
  */
 class SketchCanvasView(
     context: Context,
@@ -45,7 +37,6 @@ class SketchCanvasView(
 
     val cacheManager = LayerCacheManager(renderer)
 
-    // Current immutable document & tool settings synced from Compose state
     private var document: SketchDocument = SketchDocument()
     private var activeTool: ToolType = ToolType.PEN
     private var inputMode: InputMode = InputMode.SPEN_PRIORITY
@@ -59,17 +50,16 @@ class SketchCanvasView(
 
     private var viewport: ViewportState = ViewportState()
 
-    // Callbacks back into ViewModel
     var onElementCommitted: ((SketchElement) -> Unit)? = null
     var onElementsErased: ((Set<String>) -> Unit)? = null
     var onElementMoved: ((String, Float, Float) -> Unit)? = null
+    var onElementResized: ((String, Float, Float) -> Unit)? = null
     var onElementSelected: ((String?) -> Unit)? = null
     var onTextRequested: ((Float, Float, SketchElement.Text?) -> Unit)? = null
     var onViewportChanged: ((ViewportState) -> Unit)? = null
     var onStylusSideButtonEraserChanged: ((Boolean) -> Unit)? = null
     var onActiveLayerBlocked: ((String) -> Unit)? = null
 
-    // Live interaction state (zero-allocation during ACTION_MOVE)
     private enum class Interaction {
         NONE,
         DRAW_PEN,
@@ -77,6 +67,7 @@ class SketchCanvasView(
         DRAW_LINEAR,
         ERASE,
         SELECT_DRAG,
+        SELECT_RESIZE,
         PAN_ZOOM
     }
 
@@ -84,38 +75,33 @@ class SketchCanvasView(
     private var isSideButtonEraserActive = false
     private var lastStylusTimestampMs: Long = 0L
 
-    // Live stroke / preview buffers
     private val liveFreeDrawPoints = ArrayList<SketchPoint>(256)
     private var liveShapePreview: SketchElement.Shape? = null
     private var liveLinearPreview: SketchElement.Linear? = null
     private var dragStartWorldX = 0f
     private var dragStartWorldY = 0f
 
-    // Eraser sweep state
     private var lastEraseWorldX = 0f
     private var lastEraseWorldY = 0f
     private val pendingEraseIds = LinkedHashSet<String>()
 
-    // Select & drag state
     private var draggingElement: SketchElement? = null
     private var dragAccumDx = 0f
     private var dragAccumDy = 0f
 
-    // Pan & Zoom gesture state
+    private var resizingElement: SketchElement? = null
+    private var resizePreviewWidth = 0f
+    private var resizePreviewHeight = 0f
+
     private var panLastFocusX = 0f
     private var panLastFocusY = 0f
     private var pinchLastSpan = 0f
     private var panPointerCount = 0
 
-    // Stylus hover preview state
     private var hoverVisible = false
     private var hoverScreenX = 0f
     private var hoverScreenY = 0f
 
-    // Reusable UI overlay paints
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
     private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
@@ -132,6 +118,25 @@ class SketchCanvasView(
         isFocusableInTouchMode = true
     }
 
+    fun getWorldCenter(): Pair<Float, Float> {
+        val w = if (width > 0) width.toFloat() else 1080f
+        val h = if (height > 0) height.toFloat() else 1920f
+        return viewport.screenToWorldX(w * 0.5f) to viewport.screenToWorldY(h * 0.5f)
+    }
+
+    fun computeFitPageViewport(): ViewportState {
+        if (width <= 0 || height <= 0) return ViewportState()
+        val padX = width * 0.06f
+        val padY = height * 0.14f
+        val availW = max(100f, width - padX * 2f)
+        val availH = max(100f, height - padY * 2f)
+        val zoom = min(availW / document.pageWidth, availH / document.pageHeight)
+            .coerceIn(ViewportState.MIN_ZOOM, ViewportState.MAX_ZOOM)
+        val ox = (width - document.pageWidth * zoom) * 0.5f
+        val oy = (height - document.pageHeight * zoom) * 0.5f
+        return ViewportState(ox, oy, zoom)
+    }
+
     fun updateState(
         document: SketchDocument,
         tool: ToolType,
@@ -145,6 +150,8 @@ class SketchCanvasView(
         selectedElementId: String?,
         viewport: ViewportState
     ) {
+        val modeChangedToPage = this.document.canvasMode != CanvasMode.PAGE &&
+            document.canvasMode == CanvasMode.PAGE
         val docChanged = this.document != document
         val vpChanged = this.viewport != viewport && interaction != Interaction.PAN_ZOOM
         this.document = document
@@ -157,10 +164,14 @@ class SketchCanvasView(
         this.strokeStyle = strokeStyle
         this.roughness = roughness
         this.selectedElementId = selectedElementId
-        if (vpChanged) {
+        if (modeChangedToPage && width > 0 && height > 0) {
+            val fitted = computeFitPageViewport()
+            this.viewport = fitted
+            onViewportChanged?.invoke(fitted)
+        } else if (vpChanged) {
             this.viewport = viewport
         }
-        if (docChanged || vpChanged) {
+        if (docChanged || vpChanged || modeChangedToPage) {
             cacheManager.syncCaches(
                 document = this.document,
                 viewport = this.viewport,
@@ -174,6 +185,11 @@ class SketchCanvasView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cacheManager.ensureSize(w, h)
+        if (document.canvasMode == CanvasMode.PAGE && viewport == ViewportState()) {
+            val fitted = computeFitPageViewport()
+            viewport = fitted
+            onViewportChanged?.invoke(fitted)
+        }
         cacheManager.syncCaches(document, viewport, pendingEraseIds)
     }
 
@@ -218,13 +234,12 @@ class SketchCanvasView(
         if (isStylus) {
             lastStylusTimestampMs = SystemClock.uptimeMillis()
             hoverVisible = false
-            // Eliminate Android's vsync input buffering latency for S Pen!
             if (action == MotionEvent.ACTION_DOWN) {
                 requestUnbufferedDispatch(event)
             }
         }
 
-        // Handle 2+ finger pan/zoom at any time (unless stylus is actively drawing)
+        // 2+ finger pan/zoom
         if (!isStylus && event.pointerCount >= 2) {
             if (interaction != Interaction.PAN_ZOOM) {
                 cancelInProgressDrawing()
@@ -233,7 +248,6 @@ class SketchCanvasView(
                 updatePanZoom(event)
             }
             if (action == MotionEvent.ACTION_POINTER_UP && event.pointerCount <= 2) {
-                // Re-anchor focus to the remaining finger cleanly
                 val remainingIdx = if (event.actionIndex == 0) 1 else 0
                 panLastFocusX = event.getX(remainingIdx)
                 panLastFocusY = event.getY(remainingIdx)
@@ -250,16 +264,13 @@ class SketchCanvasView(
                     (SystemClock.uptimeMillis() - lastStylusTimestampMs) < 350L)
 
             if (inputMode == InputMode.SPEN_PRIORITY) {
-                // In S Pen priority mode, finger is strictly for smooth pan & zoom!
                 when (action) {
                     MotionEvent.ACTION_DOWN -> {
                         beginPanZoom(event)
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (interaction == Interaction.PAN_ZOOM) {
-                            updatePanZoom(event)
-                        }
+                        if (interaction == Interaction.PAN_ZOOM) updatePanZoom(event)
                         return true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -269,12 +280,10 @@ class SketchCanvasView(
                 }
                 return true
             } else if (isPalmTouch && interaction == Interaction.NONE) {
-                // Ignore accidental palm resting on screen in touch-and-S-Pen mode
                 return true
             }
         }
 
-        // Stylus or single-finger drawing/editing path
         val sideButtonEraser = isStylus && (
             isStylusSideButtonPressed(event) || primaryToolType == MotionEvent.TOOL_TYPE_ERASER
             )
@@ -293,7 +302,6 @@ class SketchCanvasView(
                     return true
                 }
 
-                // Check active layer lock / visibility before mutating
                 val activeLayer = document.activeLayer
                 if (activeLayer.isLocked) {
                     onActiveLayerBlocked?.invoke("Layer \"${activeLayer.name}\" đang bị khóa")
@@ -360,7 +368,6 @@ class SketchCanvasView(
                     }
 
                     ToolType.TEXT -> {
-                        // Check if user tapped an existing Text element on active layer to edit
                         val hitText = document.activeLayer.elements
                             .asReversed()
                             .filterIsInstance<SketchElement.Text>()
@@ -378,7 +385,6 @@ class SketchCanvasView(
                     Interaction.PAN_ZOOM -> updatePanZoom(event)
 
                     Interaction.DRAW_PEN -> {
-                        // Switch mid-stroke to eraser if user presses S Pen side button
                         if (sideButtonEraser) {
                             liveFreeDrawPoints.clear()
                             interaction = Interaction.ERASE
@@ -390,7 +396,6 @@ class SketchCanvasView(
                             invalidate()
                             return true
                         }
-                        // Coalesce ALL historical S Pen points for ultra-smooth curves
                         val historySize = event.historySize
                         for (h in 0 until historySize) {
                             val hx = viewport.screenToWorldX(event.getHistoricalX(0, h))
@@ -438,8 +443,8 @@ class SketchCanvasView(
                             val dx = wx - dragStartWorldX
                             val dy = wy - dragStartWorldY
                             current.copy(
-                                width = kotlin.math.abs(dx),
-                                height = kotlin.math.abs(dy),
+                                width = abs(dx),
+                                height = abs(dy),
                                 points = listOf(SketchPoint(0f, 0f), SketchPoint(dx, dy))
                             )
                         }
@@ -451,6 +456,24 @@ class SketchCanvasView(
                         val wy = viewport.screenToWorldY(event.y)
                         dragAccumDx = wx - dragStartWorldX
                         dragAccumDy = wy - dragStartWorldY
+                        invalidate()
+                    }
+
+                    Interaction.SELECT_RESIZE -> {
+                        val el = resizingElement ?: return true
+                        val wx = viewport.screenToWorldX(event.x)
+                        val wy = viewport.screenToWorldY(event.y)
+                        val rawW = max(36f, wx - el.x)
+                        val rawH = max(36f, wy - el.y)
+                        if (el is SketchElement.Image && el.width > 1f && el.height > 1f) {
+                            // Keep exact aspect ratio when resizing images!
+                            val ratio = el.width / el.height
+                            resizePreviewWidth = rawW
+                            resizePreviewHeight = max(36f, rawW / ratio)
+                        } else {
+                            resizePreviewWidth = rawW
+                            resizePreviewHeight = rawH
+                        }
                         invalidate()
                     }
 
@@ -523,9 +546,20 @@ class SketchCanvasView(
                         dragAccumDy = 0f
                         interaction = Interaction.NONE
                         if (el != null && action == MotionEvent.ACTION_UP &&
-                            (kotlin.math.abs(dx) > 1f || kotlin.math.abs(dy) > 1f)
+                            (abs(dx) > 1f || abs(dy) > 1f)
                         ) {
                             onElementMoved?.invoke(el.id, dx, dy)
+                        }
+                    }
+
+                    Interaction.SELECT_RESIZE -> {
+                        val el = resizingElement
+                        val nw = resizePreviewWidth
+                        val nh = resizePreviewHeight
+                        resizingElement = null
+                        interaction = Interaction.NONE
+                        if (el != null && action == MotionEvent.ACTION_UP && nw >= 36f && nh >= 36f) {
+                            onElementResized?.invoke(el.id, nw, nh)
                         }
                     }
 
@@ -543,6 +577,22 @@ class SketchCanvasView(
 
     private fun handleSelectDown(wx: Float, wy: Float) {
         val activeLayer = document.activeLayer
+
+        // First check if user grabbed the bottom-right resize knob of the currently selected element
+        val currentSelected = selectedElementId?.let { id -> activeLayer.elements.find { it.id == id } }
+        if (currentSelected != null && HitTest.hitTestResizeHandle(currentSelected, wx, wy, viewport.zoom)) {
+            if (activeLayer.isLocked) {
+                onActiveLayerBlocked?.invoke("Layer \"${activeLayer.name}\" đang bị khóa")
+                return
+            }
+            interaction = Interaction.SELECT_RESIZE
+            resizingElement = currentSelected
+            resizePreviewWidth = currentSelected.width
+            resizePreviewHeight = currentSelected.height
+            invalidate()
+            return
+        }
+
         val hit = activeLayer.elements.asReversed().firstOrNull {
             HitTest.hitTestElement(it, wx, wy, 16f / viewport.zoom)
         }
@@ -618,7 +668,6 @@ class SketchCanvasView(
             val clampedZoom = (viewport.zoom * scaleFactor)
                 .coerceIn(ViewportState.MIN_ZOOM, ViewportState.MAX_ZOOM)
             val actualScale = clampedZoom / viewport.zoom
-            // Zoom cleanly around the pinch focal point
             newOffsetX = fx - (fx - newOffsetX) * actualScale
             newOffsetY = fy - (fy - newOffsetY) * actualScale
             newZoom = clampedZoom
@@ -635,7 +684,6 @@ class SketchCanvasView(
         interaction = Interaction.NONE
         panPointerCount = 0
         pinchLastSpan = 0f
-        // Re-rasterize crisp 1:1 vector layer caches at the new viewport
         cacheManager.syncCaches(document, viewport, pendingEraseIds, deferForViewportGesture = false)
         onViewportChanged?.invoke(viewport)
         invalidate()
@@ -652,16 +700,15 @@ class SketchCanvasView(
         draggingElement = null
         dragAccumDx = 0f
         dragAccumDy = 0f
+        resizingElement = null
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        // 1. Background & subtle tactile dot grid
-        canvas.drawColor(document.backgroundColor)
-        drawSubtleDotGrid(canvas)
+        // 1. Infinite Mode or Page Mode background & pattern
+        renderer.drawViewportBackground(canvas, document, viewport, width, height)
 
-        // Ensure caches are initialized
         cacheManager.ensureSize(width, height)
         if (interaction != Interaction.PAN_ZOOM) {
             cacheManager.syncCaches(document, viewport, pendingEraseIds, deferForViewportGesture = false)
@@ -669,17 +716,18 @@ class SketchCanvasView(
 
         val activeLayer = document.activeLayer
 
-        // 2. Tier 1: Cached layers strictly BELOW active layer (O(1) bitmap blit)
+        // 2. Tier 1: Below-active layers cache blit
         cacheManager.drawBelowActive(canvas, viewport)
 
-        // 3. Tier 2: Cached static elements of active layer (O(1) bitmap blit with layer opacity)
+        // 3. Tier 2: Active layer static cache blit
         cacheManager.drawActiveStatic(canvas, activeLayer, viewport)
 
-        // 4. Live in-progress stroke / shape / arrow / dragged element (drawn directly in world space)
+        // 4. Live stroke / shape / drag / resize overlay
         val hasLiveOverlay = liveFreeDrawPoints.isNotEmpty() ||
             liveShapePreview != null ||
             liveLinearPreview != null ||
             draggingElement != null ||
+            resizingElement != null ||
             selectedElementId != null
 
         if (hasLiveOverlay) {
@@ -705,7 +753,15 @@ class SketchCanvasView(
                 renderer.drawElement(canvas, linear, opacityMultiplier = activeLayer.opacity)
             }
 
-            draggingElement?.let { dragged ->
+            resizingElement?.let { el ->
+                val preview = when (el) {
+                    is SketchElement.Image -> el.resized(resizePreviewWidth, resizePreviewHeight)
+                    is SketchElement.Shape -> el.copy(width = resizePreviewWidth, height = resizePreviewHeight)
+                    else -> el
+                }
+                renderer.drawElement(canvas, preview, opacityMultiplier = activeLayer.opacity * 0.85f)
+                renderer.drawSelectionBox(canvas, preview, viewport.zoom)
+            } ?: draggingElement?.let { dragged ->
                 val moved = dragged.translated(dragAccumDx, dragAccumDy)
                 renderer.drawElement(canvas, moved, opacityMultiplier = activeLayer.opacity * 0.85f)
                 renderer.drawSelectionBox(canvas, moved, viewport.zoom)
@@ -718,10 +774,10 @@ class SketchCanvasView(
             canvas.restore()
         }
 
-        // 5. Tier 3: Cached layers strictly ABOVE active layer (O(1) bitmap blit)
+        // 5. Tier 3: Above-active layers cache blit
         cacheManager.drawAboveActive(canvas, viewport)
 
-        // 6. Live Eraser ring while erasing
+        // 6. Live Eraser ring
         if (interaction == Interaction.ERASE) {
             val sx = viewport.worldToScreenX(lastEraseWorldX)
             val sy = viewport.worldToScreenY(lastEraseWorldY)
@@ -740,32 +796,6 @@ class SketchCanvasView(
                 val r = max(4f, strokeWidth * viewport.zoom * 0.65f)
                 canvas.drawCircle(hoverScreenX, hoverScreenY, r, hoverPaint)
             }
-        }
-    }
-
-    private fun drawSubtleDotGrid(canvas: Canvas) {
-        val baseSpacing = 36f
-        val step = baseSpacing * viewport.zoom
-        if (step < 14f) return
-
-        gridPaint.color = if (document.isDarkTheme) {
-            Color.argb(38, 255, 255, 255)
-        } else {
-            Color.argb(36, 30, 30, 30)
-        }
-        val radius = max(1.2f, min(2.2f, viewport.zoom * 1.4f))
-
-        val startX = ((viewport.offsetX % step) + step) % step
-        val startY = ((viewport.offsetY % step) + step) % step
-
-        var x = startX
-        while (x < width) {
-            var y = startY
-            while (y < height) {
-                canvas.drawCircle(x, y, radius, gridPaint)
-                y += step
-            }
-            x += step
         }
     }
 

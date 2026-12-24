@@ -1,8 +1,11 @@
 package com.excalidraw.android
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,17 +18,25 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.excalidraw.android.io.AppUpdater
 import com.excalidraw.android.io.ProjectRepository
+import com.excalidraw.android.io.ReleaseUpdateInfo
+import com.excalidraw.android.io.UpdateUiState
 import com.excalidraw.android.render.SketchRenderer
 import com.excalidraw.android.ui.ExcalidrawAndroidTheme
 import com.excalidraw.android.ui.FileMenuActions
 import com.excalidraw.android.ui.SketchScreen
+import com.excalidraw.android.viewmodel.PendingImageImport
 import com.excalidraw.android.viewmodel.SketchViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -33,6 +44,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: ProjectRepository
     private lateinit var exportRenderer: SketchRenderer
     private var autoSaveJob: Job? = null
+
+    private val pickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri ?: return@registerForActivityResult
+        loadImageFromUri(uri)
+    }
 
     private val saveProjectLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -112,7 +130,6 @@ class MainActivity : ComponentActivity() {
         repository = ProjectRepository(applicationContext)
         exportRenderer = SketchRenderer(applicationContext)
 
-        // Debounced offline auto-save so closing app never loses layers
         viewModel.onDocumentAutoSaveRequested = { doc ->
             autoSaveJob?.cancel()
             autoSaveJob = lifecycleScope.launch(Dispatchers.IO) {
@@ -121,7 +138,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Restore incoming .excalidraw file intent or offline auto-save
         val incomingUri = intent?.data
         if (incomingUri != null) {
             importUri(incomingUri)
@@ -136,8 +152,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Silent non-blocking background check for newer GitHub Releases (gracefully skipped if offline)
+        checkUpdates(silent = true)
+
         val fileActions = FileMenuActions(
             onNewDocument = { viewModel.newDocument() },
+            onInsertImage = { pickImageLauncher.launch("image/*") },
             onSaveProject = {
                 saveProjectLauncher.launch("${safeBaseName()}.excalidrawproj.json")
             },
@@ -171,6 +191,9 @@ class MainActivity : ComponentActivity() {
                     repository.createShareableSvgUri(viewModel.uiState.value.document)
                 }
             },
+            onCheckUpdates = { checkUpdates(silent = false) },
+            onDownloadUpdate = { info -> downloadAndInstallUpdate(info) },
+            onInstallUpdate = { apkPath -> triggerInstallApk(apkPath) },
             onClearActiveLayer = { viewModel.clearActiveLayer() },
             onResetZoom = { viewModel.resetViewport() }
         )
@@ -199,6 +222,122 @@ class MainActivity : ComponentActivity() {
         val doc = viewModel.uiState.value.document
         lifecycleScope.launch(Dispatchers.IO) {
             repository.saveAutoSave(doc)
+        }
+    }
+
+    private fun loadImageFromUri(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Không thể đọc ảnh")
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+                val maxEdge = 1600
+                var sample = 1
+                while ((boundsOpts.outWidth / sample) > maxEdge * 2 || (boundsOpts.outHeight / sample) > maxEdge * 2) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    ?: error("Định dạng ảnh không hỗ trợ")
+
+                val longest = max(decoded.width, decoded.height)
+                val finalBmp = if (longest > maxEdge) {
+                    val ratio = maxEdge.toFloat() / longest.toFloat()
+                    val nw = max(1, (decoded.width * ratio).roundToInt())
+                    val nh = max(1, (decoded.height * ratio).roundToInt())
+                    Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                val hasAlpha = finalBmp.hasAlpha()
+                val out = ByteArrayOutputStream()
+                val mime = if (hasAlpha) {
+                    finalBmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    "image/png"
+                } else {
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                    "image/jpeg"
+                }
+                val w = finalBmp.width
+                val h = finalBmp.height
+                finalBmp.recycle()
+
+                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                PendingImageImport(b64, mime, w, h)
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { pending ->
+                    viewModel.stageImageImport(pending)
+                }.onFailure { err ->
+                    viewModel.showMessage("Lỗi chèn ảnh: ${err.localizedMessage}")
+                }
+            }
+        }
+    }
+
+    private fun checkUpdates(silent: Boolean) {
+        if (!silent) {
+            viewModel.setUpdateState(UpdateUiState.Checking)
+            viewModel.showMessage("Đang kiểm tra bản cập nhật mới từ GitHub...")
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching { AppUpdater.checkLatestRelease(BuildConfig.VERSION_NAME) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { releaseInfo ->
+                    if (releaseInfo != null) {
+                        viewModel.setUpdateState(UpdateUiState.Available(releaseInfo))
+                    } else if (!silent) {
+                        viewModel.setUpdateState(UpdateUiState.UpToDate(BuildConfig.VERSION_NAME))
+                    }
+                }.onFailure { err ->
+                    if (!silent) {
+                        viewModel.setUpdateState(
+                            UpdateUiState.Error(err.localizedMessage ?: "Không kết nối được GitHub")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun downloadAndInstallUpdate(info: ReleaseUpdateInfo) {
+        viewModel.setUpdateState(UpdateUiState.Downloading(info, 0))
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                AppUpdater.downloadApk(applicationContext, info) { pct ->
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        viewModel.setUpdateState(UpdateUiState.Downloading(info, pct))
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { apkFile ->
+                    viewModel.setUpdateState(UpdateUiState.ReadyToInstall(info, apkFile.absolutePath))
+                    triggerInstallApk(apkFile.absolutePath)
+                }.onFailure { err ->
+                    viewModel.setUpdateState(
+                        UpdateUiState.Error("Lỗi tải bản cập nhật: ${err.localizedMessage}")
+                    )
+                }
+            }
+        }
+    }
+
+    private fun triggerInstallApk(apkPath: String) {
+        val file = File(apkPath)
+        if (!file.exists()) {
+            viewModel.showMessage("Không tìm thấy file cài đặt, vui lòng tải lại")
+            return
+        }
+        val launched = runCatching { AppUpdater.installApk(this, file) }
+            .onFailure { err -> viewModel.showMessage("Lỗi mở trình cài đặt: ${err.localizedMessage}") }
+            .getOrDefault(false)
+        if (!launched) {
+            viewModel.showMessage("Bật 'Cho phép từ nguồn này' rồi quay lại bấm Cài đặt ngay")
         }
     }
 

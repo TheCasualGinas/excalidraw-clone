@@ -28,11 +28,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -57,18 +60,22 @@ import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -97,13 +104,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.excalidraw.android.BuildConfig
 import com.excalidraw.android.canvas.SketchCanvasView
+import com.excalidraw.android.io.ReleaseUpdateInfo
+import com.excalidraw.android.io.UpdateUiState
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.FillStyle
 import com.excalidraw.android.model.InputMode
 import com.excalidraw.android.model.Layer
 import com.excalidraw.android.model.StrokeStyle
 import com.excalidraw.android.model.ToolType
+import com.excalidraw.android.model.ViewportState
+import com.excalidraw.android.viewmodel.PendingImageImport
 import com.excalidraw.android.viewmodel.PendingTextRequest
 import com.excalidraw.android.viewmodel.SketchUiState
 import com.excalidraw.android.viewmodel.SketchViewModel
@@ -111,6 +125,7 @@ import kotlin.math.roundToInt
 
 data class FileMenuActions(
     val onNewDocument: () -> Unit,
+    val onInsertImage: () -> Unit,
     val onSaveProject: () -> Unit,
     val onOpenProject: () -> Unit,
     val onImportExcalidraw: () -> Unit,
@@ -120,6 +135,9 @@ data class FileMenuActions(
     val onExportPngShare: () -> Unit,
     val onExportSvgSave: () -> Unit,
     val onExportSvgShare: () -> Unit,
+    val onCheckUpdates: () -> Unit,
+    val onDownloadUpdate: (ReleaseUpdateInfo) -> Unit,
+    val onInstallUpdate: (String) -> Unit,
     val onClearActiveLayer: () -> Unit,
     val onResetZoom: () -> Unit
 )
@@ -145,6 +163,15 @@ fun SketchScreen(
         }
     }
 
+    val resetViewHandler = {
+        val targetVp = if (uiState.document.canvasMode == CanvasMode.PAGE) {
+            canvasViewRef?.computeFitPageViewport() ?: ViewportState()
+        } else {
+            ViewportState()
+        }
+        viewModel.resetViewport(targetVp)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. Full-bleed native S Pen Canvas View
         AndroidView(
@@ -154,6 +181,7 @@ fun SketchScreen(
                     onElementCommitted = { el -> viewModel.addElementToActiveLayer(el) }
                     onElementsErased = { ids -> viewModel.eraseElements(ids) }
                     onElementMoved = { id, dx, dy -> viewModel.moveElementInActiveLayer(id, dx, dy) }
+                    onElementResized = { id, nw, nh -> viewModel.resizeElementInActiveLayer(id, nw, nh) }
                     onElementSelected = { id -> viewModel.selectElement(id) }
                     onTextRequested = { wx, wy, editing -> viewModel.requestTextInput(wx, wy, editing) }
                     onViewportChanged = { vp -> viewModel.updateViewport(vp) }
@@ -235,7 +263,7 @@ fun SketchScreen(
             }
         }
 
-        // Subtle active layer indicator pill (below top bar) when active layer is locked or hidden
+        // Subtle active layer indicator pill when active layer is locked or hidden
         val activeLayer = uiState.document.activeLayer
         if (!uiState.isImmersiveMode && (activeLayer.isLocked || !activeLayer.isVisible)) {
             Surface(
@@ -268,7 +296,7 @@ fun SketchScreen(
             }
         }
 
-        // Selected element quick delete pill (in Select tool)
+        // Selected element quick action bar (Delete + hint to drag corner knob)
         if (!uiState.isImmersiveMode && uiState.selectedElementId != null) {
             Surface(
                 onClick = { viewModel.deleteSelectedElement() },
@@ -296,7 +324,7 @@ fun SketchScreen(
             }
         }
 
-        // 3. Expandable Style / Color Popover + Compact Floating Bottom Tool Dock
+        // 3. Expandable Style + Canvas Mode/Pattern Popover & Compact Floating Bottom Tool Dock
         AnimatedVisibility(
             visible = !uiState.isImmersiveMode,
             enter = fadeIn() + slideInVertically { it },
@@ -325,7 +353,9 @@ fun SketchScreen(
                         onStrokeStyle = { viewModel.setStrokeStyle(it) },
                         onToggleRoughness = { viewModel.toggleRoughness() },
                         onToggleDarkCanvas = { viewModel.toggleDarkCanvas() },
-                        onResetZoom = { viewModel.resetViewport() },
+                        onSelectCanvasMode = { viewModel.setCanvasMode(it) },
+                        onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
+                        onResetZoom = resetViewHandler,
                         onClose = { showStylePanel = false }
                     )
                 }
@@ -337,15 +367,13 @@ fun SketchScreen(
                     strokeColor = uiState.strokeColor,
                     strokeWidth = uiState.strokeWidth,
                     isStyleOpen = showStylePanel,
-                    onSelectTool = { tool ->
-                        viewModel.selectTool(tool)
-                    },
+                    onSelectTool = { tool -> viewModel.selectTool(tool) },
                     onToggleStyle = { showStylePanel = !showStylePanel }
                 )
             }
         }
 
-        // Snackbar for layer locks / export confirmations
+        // Snackbar
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -365,6 +393,7 @@ fun SketchScreen(
             },
             onDismiss = { showLayersSheet = false },
             onAddLayer = { viewModel.addLayer() },
+            onInsertImageClick = { fileActions.onInsertImage() },
             onSelectLayer = { viewModel.selectLayer(it) },
             onToggleVisibility = { viewModel.toggleLayerVisibility(it) },
             onToggleLock = { viewModel.toggleLayerLock(it) },
@@ -380,9 +409,11 @@ fun SketchScreen(
     // 5. File & Export Sheet
     if (showFileMenu) {
         FileExportBottomSheet(
-            documentTitle = uiState.document.title,
-            zoomPercent = (uiState.viewport.zoom * 100f).roundToInt(),
+            uiState = uiState,
             onDismiss = { showFileMenu = false },
+            onSelectCanvasMode = { viewModel.setCanvasMode(it) },
+            onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
+            onResetZoom = resetViewHandler,
             actions = fileActions
         )
     }
@@ -399,6 +430,33 @@ fun SketchScreen(
             }
         )
     }
+
+    // 7. Insert Image options dialog (Current layer vs New layer + Layer Opacity slider)
+    uiState.pendingImageImport?.let { pending ->
+        InsertImageOptionsDialog(
+            pending = pending,
+            activeLayerName = uiState.document.activeLayer.name,
+            activeLayerLocked = uiState.document.activeLayer.isLocked,
+            onDismiss = { viewModel.dismissImageImport() },
+            onConfirm = { createNewLayer, opacity ->
+                val (cx, cy) = canvasViewRef?.getWorldCenter() ?: (412f to 580f)
+                viewModel.confirmInsertImage(
+                    createNewLayer = createNewLayer,
+                    layerOpacity = opacity,
+                    worldCenterX = cx,
+                    worldCenterY = cy
+                )
+            }
+        )
+    }
+
+    // 8. In-App Auto Update Dialog
+    AppUpdateDialog(
+        updateState = uiState.updateState,
+        onDismiss = { viewModel.setUpdateState(UpdateUiState.Idle) },
+        onDownload = { info -> fileActions.onDownloadUpdate(info) },
+        onInstall = { path -> fileActions.onInstallUpdate(path) }
+    )
 }
 
 @Composable
@@ -411,6 +469,9 @@ private fun CompactTopBar(
     onOpenLayers: () -> Unit,
     onToggleImmersive: () -> Unit
 ) {
+    val hasUpdateBadge = uiState.updateState is UpdateUiState.Available ||
+        uiState.updateState is UpdateUiState.ReadyToInstall
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -427,8 +488,20 @@ private fun CompactTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 2.dp)
             ) {
-                IconButton(onClick = onOpenFileMenu, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.Menu, contentDescription = "Menu file", modifier = Modifier.size(20.dp))
+                Box {
+                    IconButton(onClick = onOpenFileMenu, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Rounded.Menu, contentDescription = "Menu file", modifier = Modifier.size(20.dp))
+                    }
+                    if (hasUpdateBadge) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 7.dp, end = 7.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onUndo,
@@ -566,8 +639,7 @@ private fun CompactBottomToolDock(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
-            modifier = Modifier
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -650,7 +722,6 @@ private fun CompactBottomToolDock(
                 }
             }
 
-            // Divider + Color & Stroke style button
             Box(
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
@@ -743,9 +814,15 @@ private fun CompactStylePanel(
     onStrokeStyle: (StrokeStyle) -> Unit,
     onToggleRoughness: () -> Unit,
     onToggleDarkCanvas: () -> Unit,
+    onSelectCanvasMode: (CanvasMode) -> Unit,
+    onSelectCanvasPattern: (CanvasPattern) -> Unit,
     onResetZoom: () -> Unit,
     onClose: () -> Unit
 ) {
+    val mode = uiState.document.canvasMode
+    val pattern = uiState.document.effectivePattern
+    val availablePatterns = CanvasPattern.availableFor(mode)
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -759,18 +836,18 @@ private fun CompactStylePanel(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Stroke color palette
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Màu nét", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                Text("Bút & Trang vẽ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Đóng", modifier = Modifier.size(16.dp))
                 }
             }
 
+            // Stroke color palette
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -833,7 +910,7 @@ private fun CompactStylePanel(
                 )
             }
 
-            // Fill color row (great for shapes)
+            // Fill color row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -868,6 +945,47 @@ private fun CompactStylePanel(
                 }
             }
 
+            HorizontalDivider()
+
+            // Canvas Mode (Infinite / Page) & Pattern selector (Lines strictly only in Page Mode)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = mode == CanvasMode.INFINITE,
+                    onClick = { onSelectCanvasMode(CanvasMode.INFINITE) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("Infinite", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = mode == CanvasMode.PAGE,
+                    onClick = { onSelectCanvasMode(CanvasMode.PAGE) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("Page", style = MaterialTheme.typography.labelSmall) }
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant)
+                )
+                availablePatterns.forEach { pat ->
+                    FilterChip(
+                        selected = pattern == pat,
+                        onClick = { onSelectCanvasPattern(pat) },
+                        label = { Text(pat.displayLabel(), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
             // Quick toggles: Rough/Smooth, Dashed, Fill style, Theme, Zoom reset
             Row(
                 modifier = Modifier
@@ -881,7 +999,7 @@ private fun CompactStylePanel(
                     label = { Text(if (uiState.roughness > 0) "Vẽ tay" else "Nét phẳng", style = MaterialTheme.typography.labelSmall) }
                 )
                 FilterChip(
-                    selected = uiState.strokeStyle == StrokeStyle.DASHED,
+                    selected = uiState.strokeStyle != StrokeStyle.SOLID,
                     onClick = {
                         val next = when (uiState.strokeStyle) {
                             StrokeStyle.SOLID -> StrokeStyle.DASHED
@@ -945,11 +1063,17 @@ private fun CompactStylePanel(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FileExportBottomSheet(
-    documentTitle: String,
-    zoomPercent: Int,
+    uiState: SketchUiState,
     onDismiss: () -> Unit,
+    onSelectCanvasMode: (CanvasMode) -> Unit,
+    onSelectCanvasPattern: (CanvasPattern) -> Unit,
+    onResetZoom: () -> Unit,
     actions: FileMenuActions
 ) {
+    val mode = uiState.document.canvasMode
+    val pattern = uiState.document.effectivePattern
+    val zoomPercent = (uiState.viewport.zoom * 100f).roundToInt()
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
@@ -957,17 +1081,64 @@ private fun FileExportBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 14.dp)
         ) {
             Text(
-                text = documentTitle,
+                text = uiState.document.title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
             )
+
+            // Quick Canvas Mode & Pattern selector inside Menu
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == CanvasMode.INFINITE,
+                        onClick = { onSelectCanvasMode(CanvasMode.INFINITE) },
+                        leadingIcon = { Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Infinite Mode") }
+                    )
+                    FilterChip(
+                        selected = mode == CanvasMode.PAGE,
+                        onClick = { onSelectCanvasMode(CanvasMode.PAGE) },
+                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Page Mode") }
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CanvasPattern.availableFor(mode).forEach { pat ->
+                        FilterChip(
+                            selected = pattern == pat,
+                            onClick = { onSelectCanvasPattern(pat) },
+                            label = { Text(pat.displayLabel()) }
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            FileMenuItem(
+                icon = Icons.Rounded.AddPhotoAlternate,
+                title = "Chèn ảnh vào Layer / Tạo Layer mới",
+                subtitle = "Hỗ trợ chọn ảnh từ máy, tùy chỉnh độ mờ (opacity) & phóng to/thu nhỏ"
+            ) {
+                onDismiss()
+                actions.onInsertImage()
+            }
 
             FileMenuItem(
                 icon = Icons.Rounded.Add,
@@ -983,7 +1154,7 @@ private fun FileExportBottomSheet(
             FileMenuItem(
                 icon = Icons.Rounded.Save,
                 title = "Lưu file dự án gốc (giữ nguyên Layer)",
-                subtitle = "Lưu file .excalidrawproj.json đầy đủ tên, z-index, khóa & opacity"
+                subtitle = "Lưu file .excalidrawproj.json đầy đủ tên, z-index, ảnh, khóa & opacity"
             ) {
                 onDismiss()
                 actions.onSaveProject()
@@ -1041,13 +1212,28 @@ private fun FileExportBottomSheet(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
+            val updateSub = when (val st = uiState.updateState) {
+                is UpdateUiState.Available -> "Có bản mới ${st.info.tagName} — bấm để cài ngay!"
+                is UpdateUiState.ReadyToInstall -> "Đã tải xong ${st.info.tagName} — bấm để cài đặt"
+                is UpdateUiState.Checking -> "Đang kiểm tra bản mới..."
+                else -> "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} (tự kiểm tra từ GitHub)"
+            }
             FileMenuItem(
-                icon = Icons.Rounded.CenterFocusStrong,
-                title = "Đặt lại góc nhìn ($zoomPercent% → 100%)",
-                subtitle = "Về giữa trang vẽ"
+                icon = Icons.Rounded.SystemUpdate,
+                title = "Kiểm tra & Cập nhật ứng dụng",
+                subtitle = updateSub
             ) {
                 onDismiss()
-                actions.onResetZoom()
+                actions.onCheckUpdates()
+            }
+
+            FileMenuItem(
+                icon = Icons.Rounded.CenterFocusStrong,
+                title = "Đặt lại góc nhìn ($zoomPercent%)",
+                subtitle = if (mode == CanvasMode.PAGE) "Căn vừa khung trang" else "Về giữa trang vẽ"
+            ) {
+                onDismiss()
+                onResetZoom()
             }
 
             FileMenuItem(
@@ -1059,6 +1245,205 @@ private fun FileExportBottomSheet(
                 actions.onClearActiveLayer()
             }
         }
+    }
+}
+
+@Composable
+private fun InsertImageOptionsDialog(
+    pending: PendingImageImport,
+    activeLayerName: String,
+    activeLayerLocked: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (createNewLayer: Boolean, opacity: Float) -> Unit
+) {
+    var createNewLayer by remember { mutableStateOf(true) }
+    var opacity by remember { mutableFloatStateOf(1f) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Chèn ảnh (${pending.pixelWidth}×${pending.pixelHeight})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { createNewLayer = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = createNewLayer, onClick = { createNewLayer = true })
+                    Column {
+                        Text("Tạo Layer mới cho ảnh", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("Dễ chỉnh opacity, khóa hoặc kéo xuống dưới để đồ nét", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !activeLayerLocked) { createNewLayer = false }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = !createNewLayer,
+                        enabled = !activeLayerLocked,
+                        onClick = { createNewLayer = false }
+                    )
+                    Column {
+                        Text(
+                            text = "Chèn vào layer \"$activeLayerName\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (activeLayerLocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (activeLayerLocked) {
+                            Text("Layer hiện tại đang bị khóa", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Độ mờ Layer (Opacity)", style = MaterialTheme.typography.labelMedium)
+                    Text("${(opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = opacity,
+                    onValueChange = { opacity = it },
+                    valueRange = 0.1f..1f
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0.3f to "30%", 0.5f to "50%", 1.0f to "100%").forEach { (v, lbl) ->
+                        FilterChip(
+                            selected = kotlin.math.abs(opacity - v) < 0.03f,
+                            onClick = { opacity = v },
+                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(createNewLayer, opacity) }) { Text("Chèn ảnh") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Hủy") }
+        }
+    )
+}
+
+@Composable
+private fun AppUpdateDialog(
+    updateState: UpdateUiState,
+    onDismiss: () -> Unit,
+    onDownload: (ReleaseUpdateInfo) -> Unit,
+    onInstall: (String) -> Unit
+) {
+    when (updateState) {
+        is UpdateUiState.Available -> {
+            val info = updateState.info
+            val sizeMb = if (info.apkSizeBytes > 0) {
+                String.format("%.1f MB", info.apkSizeBytes / (1024.0 * 1024.0))
+            } else {
+                ""
+            }
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Có bản cập nhật mới ${info.tagName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} → Mới: ${info.tagName}" +
+                                if (sizeMb.isNotEmpty()) " ($sizeMb)" else "",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (info.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = info.releaseNotes.take(400),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onDownload(info) }) { Text("Tải & Cài đặt") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("Để sau") }
+                }
+            )
+        }
+
+        is UpdateUiState.Downloading -> {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Đang tải bản cập nhật ${updateState.info.tagName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LinearProgressIndicator(
+                            progress = { updateState.progressPercent / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "${updateState.progressPercent}%",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+
+        is UpdateUiState.ReadyToInstall -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Sẵn sàng cài đặt ${updateState.info.tagName}") },
+                text = {
+                    Text(
+                        "File cập nhật đã tải xong. Bấm Cài đặt để nâng cấp trực tiếp ngay trong app.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { onInstall(updateState.apkFilePath) }) { Text("Cài đặt ngay") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("Đóng") }
+                }
+            )
+        }
+
+        is UpdateUiState.UpToDate -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Đã là phiên bản mới nhất") },
+                text = { Text("Bạn đang dùng Excalidraw Clone v${updateState.currentVersion}.") },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) { Text("OK") }
+                }
+            )
+        }
+
+        is UpdateUiState.Error -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Không kiểm tra được cập nhật") },
+                text = { Text(updateState.message) },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) { Text("Đóng") }
+                }
+            )
+        }
+
+        UpdateUiState.Idle, UpdateUiState.Checking -> Unit
     }
 }
 
@@ -1148,4 +1533,11 @@ private fun TextElementDialog(
             TextButton(onClick = onDismiss) { Text("Hủy") }
         }
     )
+}
+
+private fun CanvasPattern.displayLabel(): String = when (this) {
+    CanvasPattern.DOTTED -> "Dotted"
+    CanvasPattern.LINES -> "Lines"
+    CanvasPattern.SQUARE -> "Square"
+    CanvasPattern.BLANK -> "Blank"
 }

@@ -200,12 +200,28 @@ object HitTest {
                 }
             }
 
-            is SketchElement.Text -> {
+            is SketchElement.Text,
+            is SketchElement.Image -> {
                 val b = element.boundingBox()
                 val mx = (prevX + currX) * 0.5f
                 val my = (prevY + currY) * 0.5f
                 b.contains(currX, currY, radius) || b.contains(mx, my, radius)
             }
         }
+    }
+
+    /**
+     * Checks whether (wx, wy) hits the bottom-right resize corner handle of a resizable element.
+     */
+    fun hitTestResizeHandle(
+        element: SketchElement,
+        wx: Float,
+        wy: Float,
+        zoom: Float
+    ): Boolean {
+        if (element !is SketchElement.Image && element !is SketchElement.Shape) return false
+        val b = element.boundingBox().expanded(8f / zoom)
+        val handleRadius = 22f / zoom
+        return hypot(wx - b.right, wy - b.bottom) <= handleRadius
     }
 }

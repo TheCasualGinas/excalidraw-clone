@@ -13,8 +13,8 @@ android {
         applicationId = "com.excalidraw.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,11 +22,20 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("excalidraw-clone-release.jks")
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "excalidraw-clone-release"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "excalidraw-clone"
+            keyPassword = System.getenv("KEY_PASSWORD") ?: "excalidraw-clone-release"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

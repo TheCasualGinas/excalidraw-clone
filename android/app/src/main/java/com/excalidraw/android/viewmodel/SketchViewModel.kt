@@ -1,6 +1,9 @@
 package com.excalidraw.android.viewmodel
 
 import androidx.lifecycle.ViewModel
+import com.excalidraw.android.io.UpdateUiState
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.FillStyle
 import com.excalidraw.android.model.InputMode
@@ -15,11 +18,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.math.max
+import kotlin.math.min
 
 data class PendingTextRequest(
     val worldX: Float,
     val worldY: Float,
     val editingElement: SketchElement.Text? = null
+)
+
+data class PendingImageImport(
+    val base64Data: String,
+    val mimeType: String,
+    val pixelWidth: Int,
+    val pixelHeight: Int
 )
 
 data class SketchUiState(
@@ -39,6 +51,8 @@ data class SketchUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val pendingTextRequest: PendingTextRequest? = null,
+    val pendingImageImport: PendingImageImport? = null,
+    val updateState: UpdateUiState = UpdateUiState.Idle,
     val statusMessage: String? = null
 )
 
@@ -60,7 +74,7 @@ class SketchViewModel : ViewModel() {
     fun loadDocument(doc: SketchDocument, message: String? = null) {
         undoStack.clear()
         redoStack.clear()
-        val normalized = normalizeZIndices(doc)
+        val normalized = normalizeDocument(doc)
         val nextStrokeColor = if (normalized.isDarkTheme && _uiState.value.strokeColor == 0xFF1E1E1E.toInt()) {
             0xFFF8F9FA.toInt()
         } else if (!normalized.isDarkTheme && _uiState.value.strokeColor == 0xFFF8F9FA.toInt()) {
@@ -82,11 +96,13 @@ class SketchViewModel : ViewModel() {
     }
 
     fun newDocument() {
-        val dark = _uiState.value.document.isDarkTheme
+        val current = _uiState.value.document
         val fresh = SketchDocument(
             title = "Untitled Sketch",
-            backgroundColor = if (dark) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG,
-            isDarkTheme = dark,
+            backgroundColor = if (current.isDarkTheme) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG,
+            isDarkTheme = current.isDarkTheme,
+            canvasMode = current.canvasMode,
+            canvasPattern = current.effectivePattern,
             layers = listOf(Layer(id = newElementId(), name = "Layer 1", zIndex = 0, revision = nextRevision()))
         ).let { it.copy(activeLayerId = it.layers.first().id) }
         commitDocumentMutation(fresh)
@@ -122,6 +138,29 @@ class SketchViewModel : ViewModel() {
         if (_uiState.value.isStylusSideButtonEraser != active) {
             _uiState.update { it.copy(isStylusSideButtonEraser = active) }
         }
+    }
+
+    fun setCanvasMode(mode: CanvasMode) {
+        val current = _uiState.value.document
+        if (current.canvasMode == mode) return
+        val coercedPattern = current.canvasPattern.coerceFor(mode)
+        val nextDoc = current.copy(canvasMode = mode, canvasPattern = coercedPattern)
+        val msg = if (mode == CanvasMode.PAGE) {
+            "Chế độ Page Mode (hỗ trợ Dotted, Lines, Square, Blank)"
+        } else {
+            "Chế độ Infinite Mode"
+        }
+        _uiState.update { it.copy(document = nextDoc, statusMessage = msg) }
+        onDocumentAutoSaveRequested?.invoke(nextDoc)
+    }
+
+    fun setCanvasPattern(pattern: CanvasPattern) {
+        val current = _uiState.value.document
+        val safePattern = pattern.coerceFor(current.canvasMode)
+        if (current.canvasPattern == safePattern) return
+        val nextDoc = current.copy(canvasPattern = safePattern)
+        _uiState.update { it.copy(document = nextDoc) }
+        onDocumentAutoSaveRequested?.invoke(nextDoc)
     }
 
     fun setStrokeColor(color: Int) {
@@ -177,8 +216,8 @@ class SketchViewModel : ViewModel() {
         _uiState.update { it.copy(viewport = viewport) }
     }
 
-    fun resetViewport() {
-        _uiState.update { it.copy(viewport = ViewportState(), statusMessage = "Đã đặt lại zoom 100%") }
+    fun resetViewport(targetViewport: ViewportState = ViewportState()) {
+        _uiState.update { it.copy(viewport = targetViewport, statusMessage = "Đã đặt lại góc nhìn") }
     }
 
     fun selectElement(id: String?) {
@@ -247,6 +286,137 @@ class SketchViewModel : ViewModel() {
         }
         commitDocumentMutation(doc.copy(layers = updatedLayers))
     }
+
+    fun resizeElementInActiveLayer(elementId: String, newWidth: Float, newHeight: Float) {
+        val doc = _uiState.value.document
+        val active = doc.activeLayer
+        if (active.isLocked || !active.isVisible) return
+
+        val updatedLayers = doc.layers.map { layer ->
+            if (layer.id == active.id) {
+                layer.copy(
+                    elements = layer.elements.map { el ->
+                        if (el.id != elementId) {
+                            el
+                        } else when (el) {
+                            is SketchElement.Image -> el.resized(newWidth, newHeight)
+                            is SketchElement.Shape -> el.copy(
+                                width = max(24f, newWidth),
+                                height = max(24f, newHeight)
+                            )
+                            else -> el
+                        }
+                    },
+                    revision = nextRevision()
+                )
+            } else {
+                layer
+            }
+        }
+        commitDocumentMutation(doc.copy(layers = updatedLayers))
+    }
+
+    // ==================== Image Insertion ====================
+
+    fun stageImageImport(pending: PendingImageImport) {
+        _uiState.update { it.copy(pendingImageImport = pending) }
+    }
+
+    fun dismissImageImport() {
+        _uiState.update { it.copy(pendingImageImport = null) }
+    }
+
+    fun confirmInsertImage(
+        createNewLayer: Boolean,
+        layerOpacity: Float,
+        worldCenterX: Float,
+        worldCenterY: Float
+    ) {
+        val pending = _uiState.value.pendingImageImport ?: return
+        _uiState.update { it.copy(pendingImageImport = null) }
+
+        val doc = _uiState.value.document
+        val clampedOpacity = layerOpacity.coerceIn(0.05f, 1f)
+
+        // Fit inserted image comfortably into the page or viewport while preserving aspect ratio
+        val maxSpan = if (doc.canvasMode == CanvasMode.PAGE) {
+            min(doc.pageWidth * 0.78f, 640f)
+        } else {
+            540f
+        }
+        val pw = max(1, pending.pixelWidth).toFloat()
+        val ph = max(1, pending.pixelHeight).toFloat()
+        val scale = min(maxSpan / pw, maxSpan / ph).coerceAtMost(1f)
+        val drawW = max(64f, pw * scale)
+        val drawH = max(64f, ph * scale)
+
+        val cx = if (doc.canvasMode == CanvasMode.PAGE) doc.pageWidth * 0.5f else worldCenterX
+        val cy = if (doc.canvasMode == CanvasMode.PAGE) doc.pageHeight * 0.5f else worldCenterY
+
+        val imageElement = SketchElement.Image(
+            x = cx - drawW * 0.5f,
+            y = cy - drawH * 0.5f,
+            width = drawW,
+            height = drawH,
+            imageDataBase64 = pending.base64Data,
+            mimeType = pending.mimeType
+        )
+
+        if (createNewLayer) {
+            val sorted = doc.sortedLayers
+            val activeIdx = sorted.indexOfFirst { it.id == doc.activeLayerId }.coerceAtLeast(0)
+            val imageLayerCount = doc.layers.count { it.name.startsWith("Ảnh") } + 1
+            val newLayer = Layer(
+                id = newElementId(),
+                name = "Ảnh $imageLayerCount",
+                zIndex = activeIdx + 1,
+                isVisible = true,
+                isLocked = false,
+                opacity = clampedOpacity,
+                elements = listOf(imageElement),
+                revision = nextRevision()
+            )
+            val mutable = sorted.toMutableList()
+            mutable.add(activeIdx + 1, newLayer)
+            val reindexed = mutable.mapIndexed { i, l -> l.copy(zIndex = i) }
+            commitDocumentMutation(doc.copy(layers = reindexed, activeLayerId = newLayer.id))
+            _uiState.update {
+                it.copy(
+                    activeTool = ToolType.SELECT,
+                    selectedElementId = imageElement.id,
+                    statusMessage = "Đã chèn ảnh vào layer mới \"${newLayer.name}\" (Opacity ${(clampedOpacity * 100).toInt()}%)"
+                )
+            }
+        } else {
+            val active = doc.activeLayer
+            if (active.isLocked) {
+                showMessage("Layer \"${active.name}\" đang bị khóa — hãy chọn tạo layer mới hoặc mở khóa")
+                return
+            }
+            val updatedLayers = doc.layers.map { layer ->
+                if (layer.id == active.id) {
+                    layer.copy(
+                        isVisible = true,
+                        opacity = clampedOpacity,
+                        elements = layer.elements + imageElement,
+                        revision = nextRevision()
+                    )
+                } else {
+                    layer
+                }
+            }
+            commitDocumentMutation(doc.copy(layers = updatedLayers))
+            _uiState.update {
+                it.copy(
+                    activeTool = ToolType.SELECT,
+                    selectedElementId = imageElement.id,
+                    statusMessage = "Đã chèn ảnh vào \"${active.name}\" — kéo góc tròn để đổi kích thước"
+                )
+            }
+        }
+    }
+
+    // ==================== Text Input ====================
 
     fun requestTextInput(worldX: Float, worldY: Float, editing: SketchElement.Text?) {
         _uiState.update { it.copy(pendingTextRequest = PendingTextRequest(worldX, worldY, editing)) }
@@ -381,6 +551,7 @@ class SketchViewModel : ViewModel() {
                 is SketchElement.Shape -> el.copy(id = newElementId())
                 is SketchElement.Linear -> el.copy(id = newElementId())
                 is SketchElement.Text -> el.copy(id = newElementId())
+                is SketchElement.Image -> el.copy(id = newElementId())
             }
         }
         val copy = src.copy(
@@ -414,6 +585,7 @@ class SketchViewModel : ViewModel() {
                 is SketchElement.Shape -> el.copy(opacity = mergedOpacity)
                 is SketchElement.Linear -> el.copy(opacity = mergedOpacity)
                 is SketchElement.Text -> el.copy(opacity = mergedOpacity)
+                is SketchElement.Image -> el.copy(opacity = mergedOpacity)
             }
         }
         val mergedBottom = bottom.copy(
@@ -446,9 +618,6 @@ class SketchViewModel : ViewModel() {
         commitDocumentMutation(doc.copy(layers = remaining, activeLayerId = nextActiveId))
     }
 
-    /**
-     * Reorders layers given UI list indices where index 0 is the TOP-MOST layer (highest zIndex).
-     */
     fun reorderLayersDisplayOrder(fromDisplayIndex: Int, toDisplayIndex: Int) {
         val doc = _uiState.value.document
         val topToBottom = doc.sortedLayers.asReversed().toMutableList()
@@ -475,6 +644,12 @@ class SketchViewModel : ViewModel() {
             if (it.id == active.id) it.copy(elements = emptyList(), revision = nextRevision()) else it
         }
         commitDocumentMutation(doc.copy(layers = updated))
+    }
+
+    // ==================== Update State ====================
+
+    fun setUpdateState(state: UpdateUiState) {
+        _uiState.update { it.copy(updateState = state) }
     }
 
     // ==================== Undo / Redo ====================
@@ -536,7 +711,7 @@ class SketchViewModel : ViewModel() {
         onDocumentAutoSaveRequested?.invoke(nextDoc)
     }
 
-    private fun normalizeZIndices(doc: SketchDocument): SketchDocument {
+    private fun normalizeDocument(doc: SketchDocument): SketchDocument {
         val safeLayers = if (doc.layers.isEmpty()) {
             listOf(Layer(id = "layer-1", name = "Layer 1", zIndex = 0, revision = nextRevision()))
         } else {
@@ -549,7 +724,11 @@ class SketchViewModel : ViewModel() {
         } else {
             safeLayers.last().id
         }
-        return doc.copy(layers = safeLayers, activeLayerId = activeId)
+        return doc.copy(
+            canvasPattern = doc.canvasPattern.coerceFor(doc.canvasMode),
+            layers = safeLayers,
+            activeLayerId = activeId
+        )
     }
 
     private fun nextRevision(): Long = revisionCounter++

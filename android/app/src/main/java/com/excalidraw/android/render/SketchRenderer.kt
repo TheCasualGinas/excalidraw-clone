@@ -1,20 +1,29 @@
 package com.excalidraw.android.render
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.util.Base64
+import android.util.LruCache
 import androidx.core.content.res.ResourcesCompat
 import com.excalidraw.android.R
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.FillStyle
 import com.excalidraw.android.model.ShapeKind
+import com.excalidraw.android.model.SketchDocument
 import com.excalidraw.android.model.SketchElement
 import com.excalidraw.android.model.SketchPoint
 import com.excalidraw.android.model.StrokeStyle
+import com.excalidraw.android.model.ViewportState
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -24,8 +33,8 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Renders Excalidraw-inspired sketch elements onto an Android Canvas.
- * Reuses Paint/Path objects where possible to avoid per-frame allocations during 120Hz S Pen drawing.
+ * Renders Excalidraw-inspired sketch elements, images (with LRU decoded bitmap cache),
+ * and Infinite/Page canvas background patterns onto an Android Canvas.
  */
 class SketchRenderer(context: Context? = null) {
 
@@ -41,6 +50,12 @@ class SketchRenderer(context: Context? = null) {
         }
     }
 
+    /** Caches decoded Bitmaps for SketchElement.Image to keep 120Hz S Pen rendering zero-lag. */
+    private val imageCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -50,6 +65,8 @@ class SketchRenderer(context: Context? = null) {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -61,6 +78,24 @@ class SketchRenderer(context: Context? = null) {
         color = ExcalidrawPalette.ACCENT_INDIGO
         strokeWidth = 2f
         pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f)
+    }
+
+    private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+
+    private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = ExcalidrawPalette.ACCENT_INDIGO
+    }
+
+    private val patternPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pageShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
     }
 
     private val reusablePath = Path()
@@ -78,6 +113,200 @@ class SketchRenderer(context: Context? = null) {
         return max(maxWidth + 8f, 24f) to max(lines.size * lineHeight, lineHeight)
     }
 
+    /**
+     * Renders either Infinite Mode or Page Mode background & pattern onto the live screen Canvas.
+     */
+    fun drawViewportBackground(
+        canvas: Canvas,
+        document: SketchDocument,
+        viewport: ViewportState,
+        viewWidth: Int,
+        viewHeight: Int
+    ) {
+        val pattern = document.effectivePattern
+        when (document.canvasMode) {
+            CanvasMode.INFINITE -> {
+                canvas.drawColor(document.backgroundColor)
+                drawInfinitePattern(canvas, pattern, document.isDarkTheme, viewport, viewWidth, viewHeight)
+            }
+
+            CanvasMode.PAGE -> {
+                val deskColor = if (document.isDarkTheme) {
+                    ExcalidrawPalette.DARK_DESK_BG
+                } else {
+                    ExcalidrawPalette.LIGHT_DESK_BG
+                }
+                canvas.drawColor(deskColor)
+
+                canvas.save()
+                canvas.translate(viewport.offsetX, viewport.offsetY)
+                canvas.scale(viewport.zoom, viewport.zoom)
+                drawPageSheetWorld(
+                    canvas = canvas,
+                    pageWidth = document.pageWidth,
+                    pageHeight = document.pageHeight,
+                    backgroundColor = document.backgroundColor,
+                    isDarkTheme = document.isDarkTheme,
+                    pattern = pattern,
+                    drawShadow = true
+                )
+                canvas.restore()
+            }
+        }
+    }
+
+    /**
+     * Draws a Page sheet in world coordinates (0, 0, pageWidth, pageHeight) with its chosen pattern.
+     * Shared between live canvas rendering and PNG export in Page Mode.
+     */
+    fun drawPageSheetWorld(
+        canvas: Canvas,
+        pageWidth: Float,
+        pageHeight: Float,
+        backgroundColor: Int,
+        isDarkTheme: Boolean,
+        pattern: CanvasPattern,
+        drawShadow: Boolean
+    ) {
+        if (drawShadow) {
+            pageShadowPaint.color = if (isDarkTheme) Color.argb(110, 0, 0, 0) else Color.argb(38, 15, 23, 42)
+            reusableRect.set(8f, 12f, pageWidth + 8f, pageHeight + 12f)
+            canvas.drawRoundRect(reusableRect, 8f, 8f, pageShadowPaint)
+        }
+
+        // Paper sheet fill
+        fillPaint.color = backgroundColor
+        fillPaint.alpha = 255
+        reusableRect.set(0f, 0f, pageWidth, pageHeight)
+        canvas.drawRoundRect(reusableRect, 4f, 4f, fillPaint)
+
+        // Clipped paper pattern
+        canvas.save()
+        canvas.clipRect(0f, 0f, pageWidth, pageHeight)
+        drawPagePatternWorld(canvas, pageWidth, pageHeight, isDarkTheme, pattern)
+        canvas.restore()
+
+        // Crisp paper edge border
+        pageBorderPaint.color = if (isDarkTheme) Color.argb(70, 255, 255, 255) else Color.argb(55, 100, 116, 139)
+        pageBorderPaint.strokeWidth = 1.5f
+        reusableRect.set(0f, 0f, pageWidth, pageHeight)
+        canvas.drawRoundRect(reusableRect, 4f, 4f, pageBorderPaint)
+    }
+
+    private fun drawInfinitePattern(
+        canvas: Canvas,
+        pattern: CanvasPattern,
+        isDarkTheme: Boolean,
+        viewport: ViewportState,
+        viewWidth: Int,
+        viewHeight: Int
+    ) {
+        val safePattern = pattern.coerceFor(CanvasMode.INFINITE)
+        if (safePattern == CanvasPattern.BLANK) return
+
+        val baseSpacing = 36f
+        val step = baseSpacing * viewport.zoom
+        if (step < 12f) return
+
+        val startX = ((viewport.offsetX % step) + step) % step
+        val startY = ((viewport.offsetY % step) + step) % step
+
+        when (safePattern) {
+            CanvasPattern.DOTTED -> {
+                patternPaint.style = Paint.Style.FILL
+                patternPaint.color = if (isDarkTheme) Color.argb(44, 255, 255, 255) else Color.argb(42, 30, 30, 30)
+                val radius = max(1.2f, min(2.3f, viewport.zoom * 1.4f))
+                var x = startX
+                while (x < viewWidth) {
+                    var y = startY
+                    while (y < viewHeight) {
+                        canvas.drawCircle(x, y, radius, patternPaint)
+                        y += step
+                    }
+                    x += step
+                }
+            }
+
+            CanvasPattern.SQUARE -> {
+                patternPaint.style = Paint.Style.STROKE
+                patternPaint.strokeWidth = 1f
+                patternPaint.color = if (isDarkTheme) Color.argb(26, 255, 255, 255) else Color.argb(28, 30, 41, 59)
+                var x = startX
+                while (x < viewWidth) {
+                    canvas.drawLine(x, 0f, x, viewHeight.toFloat(), patternPaint)
+                    x += step
+                }
+                var y = startY
+                while (y < viewHeight) {
+                    canvas.drawLine(0f, y, viewWidth.toFloat(), y, patternPaint)
+                    y += step
+                }
+            }
+
+            CanvasPattern.LINES, CanvasPattern.BLANK -> Unit
+        }
+    }
+
+    private fun drawPagePatternWorld(
+        canvas: Canvas,
+        pageWidth: Float,
+        pageHeight: Float,
+        isDarkTheme: Boolean,
+        pattern: CanvasPattern
+    ) {
+        when (pattern) {
+            CanvasPattern.BLANK -> Unit
+
+            CanvasPattern.DOTTED -> {
+                val spacing = 32f
+                patternPaint.style = Paint.Style.FILL
+                patternPaint.color = if (isDarkTheme) Color.argb(56, 255, 255, 255) else Color.argb(52, 30, 41, 59)
+                var x = spacing
+                while (x < pageWidth - 8f) {
+                    var y = spacing
+                    while (y < pageHeight - 8f) {
+                        canvas.drawCircle(x, y, 1.8f, patternPaint)
+                        y += spacing
+                    }
+                    x += spacing
+                }
+            }
+
+            CanvasPattern.SQUARE -> {
+                val spacing = 32f
+                patternPaint.style = Paint.Style.STROKE
+                patternPaint.strokeWidth = 1f
+                patternPaint.color = if (isDarkTheme) Color.argb(32, 255, 255, 255) else Color.argb(34, 51, 65, 85)
+                var x = spacing
+                while (x < pageWidth) {
+                    canvas.drawLine(x, 0f, x, pageHeight, patternPaint)
+                    x += spacing
+                }
+                var y = spacing
+                while (y < pageHeight) {
+                    canvas.drawLine(0f, y, pageWidth, y, patternPaint)
+                    y += spacing
+                }
+            }
+
+            CanvasPattern.LINES -> {
+                val spacing = 38f
+                val topMargin = 76f
+                patternPaint.style = Paint.Style.STROKE
+                patternPaint.strokeWidth = 1.15f
+                patternPaint.color = if (isDarkTheme) Color.argb(42, 255, 255, 255) else Color.argb(44, 59, 130, 246)
+                var y = topMargin
+                while (y < pageHeight - 16f) {
+                    canvas.drawLine(0f, y, pageWidth, y, patternPaint)
+                    y += spacing
+                }
+                // Subtle notebook left margin line
+                patternPaint.color = if (isDarkTheme) Color.argb(48, 248, 113, 113) else Color.argb(52, 239, 68, 68)
+                canvas.drawLine(72f, 0f, 72f, pageHeight, patternPaint)
+            }
+        }
+    }
+
     fun drawElement(
         canvas: Canvas,
         element: SketchElement,
@@ -93,13 +322,33 @@ class SketchRenderer(context: Context? = null) {
             is SketchElement.Shape -> drawShape(canvas, element, effectiveOpacity)
             is SketchElement.Linear -> drawLinear(canvas, element, effectiveOpacity)
             is SketchElement.Text -> drawText(canvas, element, effectiveOpacity)
+            is SketchElement.Image -> drawImage(canvas, element, effectiveOpacity)
         }
     }
 
-    /**
-     * Fast direct renderer for live in-progress S Pen freehand points (world coordinates).
-     * Uses quadratic midpoint smoothing + S Pen pressure modulation.
-     */
+    private fun drawImage(
+        canvas: Canvas,
+        element: SketchElement.Image,
+        effectiveOpacity: Float
+    ) {
+        val bmp = getOrDecodeBitmap(element) ?: return
+        imagePaint.alpha = (effectiveOpacity * 255f).toInt()
+        reusableRect.set(element.x, element.y, element.x + element.width, element.y + element.height)
+        canvas.drawBitmap(bmp, null, reusableRect, imagePaint)
+    }
+
+    private fun getOrDecodeBitmap(element: SketchElement.Image): Bitmap? {
+        imageCache.get(element.id)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
+        return runCatching {
+            val bytes = Base64.decode(element.imageDataBase64, Base64.DEFAULT)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            imageCache.put(element.id, bmp)
+            bmp
+        }.getOrNull()
+    }
+
     fun drawLiveFreeDraw(
         canvas: Canvas,
         worldPoints: List<SketchPoint>,
@@ -146,7 +395,6 @@ class SketchRenderer(context: Context? = null) {
             prevMidY = midY
         }
 
-        // Tail segment to final point
         val last = worldPoints.last()
         strokePaint.strokeWidth = max(1f, strokeWidth * pressureScale(smoothedPressure))
         canvas.drawLine(prevMidX, prevMidY, last.x, last.y, strokePaint)
@@ -158,6 +406,14 @@ class SketchRenderer(context: Context? = null) {
         selectionPaint.pathEffect = DashPathEffect(floatArrayOf(10f / zoom, 6f / zoom), 0f)
         reusableRect.set(b.left, b.top, b.right, b.bottom)
         canvas.drawRoundRect(reusableRect, 6f / zoom, 6f / zoom, selectionPaint)
+
+        // Draw bottom-right resize knob for Image and Shape elements
+        if (element is SketchElement.Image || element is SketchElement.Shape) {
+            val r = 9f / zoom
+            handleStrokePaint.strokeWidth = 2.4f / zoom
+            canvas.drawCircle(b.right, b.bottom, r, handleFillPaint)
+            canvas.drawCircle(b.right, b.bottom, r, handleStrokePaint)
+        }
     }
 
     private fun drawFreeDraw(
@@ -184,7 +440,6 @@ class SketchRenderer(context: Context? = null) {
             return
         }
 
-        // Check if pressure actually varies (S Pen) or is constant (mouse/finger)
         var pressureVaries = false
         val firstP = pts[0].pressure
         for (i in 1 until pts.size) {
@@ -195,7 +450,6 @@ class SketchRenderer(context: Context? = null) {
         }
 
         if (!pressureVaries) {
-            // Ultra-fast single-path draw when pressure is constant
             reusablePath.reset()
             var px = ox + pts[0].x
             var py = oy + pts[0].y
@@ -256,7 +510,6 @@ class SketchRenderer(context: Context? = null) {
         val cy = (t + b) * 0.5f
         val alpha = (effectiveOpacity * 255f).toInt()
 
-        // 1. Fill pass
         val hasFill = ((norm.fillColor ushr 24) and 0xFF) > 0 && norm.fillStyle != FillStyle.NONE
         if (hasFill) {
             val clipPath = Path()
@@ -289,7 +542,6 @@ class SketchRenderer(context: Context? = null) {
             }
         }
 
-        // 2. Stroke pass
         configureStrokePaint(norm.strokeColor, norm.strokeWidth, norm.strokeStyle, alpha)
 
         if (norm.roughness <= 0) {
@@ -299,8 +551,7 @@ class SketchRenderer(context: Context? = null) {
         } else {
             val rng = Random(norm.seed)
             val jitter = min(4.5f, max(1.2f, min(norm.width, norm.height) * 0.018f)) * norm.roughness
-            val passes = 2
-            for (pass in 0 until passes) {
+            for (pass in 0 until 2) {
                 val passScale = if (pass == 0) 1f else 0.7f
                 when (norm.kind) {
                     ShapeKind.RECTANGLE -> {
