@@ -91,6 +91,24 @@ object HitTest {
         px >= min(ax, bx) - 1e-4f && px <= max(ax, bx) + 1e-4f &&
             py >= min(ay, by) - 1e-4f && py <= max(ay, by) + 1e-4f
 
+    private fun pointInTriangle(
+        px: Float,
+        py: Float,
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float,
+        cx: Float,
+        cy: Float
+    ): Boolean {
+        val d1 = cross(ax, ay, bx, by, px, py)
+        val d2 = cross(bx, by, cx, cy, px, py)
+        val d3 = cross(cx, cy, ax, ay, px, py)
+        val hasNeg = (d1 < 0f) || (d2 < 0f) || (d3 < 0f)
+        val hasPos = (d1 > 0f) || (d2 > 0f) || (d3 > 0f)
+        return !(hasNeg && hasPos)
+    }
+
     fun hitTestElement(
         element: SketchElement,
         wx: Float,
@@ -171,6 +189,14 @@ object HitTest {
                             segmentDistance(prevX, prevY, currX, currY, r, t, r, b) <= threshold ||
                             segmentDistance(prevX, prevY, currX, currY, r, b, l, b) <= threshold ||
                             segmentDistance(prevX, prevY, currX, currY, l, b, l, t) <= threshold
+                    }
+
+                    ShapeKind.TRIANGLE -> {
+                        val cx = (l + r) * 0.5f
+                        if (filled && pointInTriangle(currX, currY, cx, t, r, b, l, b)) return true
+                        segmentDistance(prevX, prevY, currX, currY, cx, t, r, b) <= threshold ||
+                            segmentDistance(prevX, prevY, currX, currY, r, b, l, b) <= threshold ||
+                            segmentDistance(prevX, prevY, currX, currY, l, b, cx, t) <= threshold
                     }
 
                     ShapeKind.DIAMOND -> {

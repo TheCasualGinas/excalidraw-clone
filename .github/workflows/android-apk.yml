@@ -70,14 +70,18 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Auto Update ngay trong app**: tự kiểm tra bản mới từ GitHub Releases, tải về và cài đè trực tiếp.
-          - **Chèn ảnh vào Layer hoặc tạo Layer mới**: hỗ trợ chỉnh độ mờ (opacity) và kéo góc tròn để phóng to/thu nhỏ giữ tỉ lệ.
-          - **Page Mode & Infinite Mode**:
-            - **Page Mode**: hỗ trợ \`Dotted\`, \`Lines\`, \`Square\`, \`Blank\`.
-            - **Infinite Mode**: hỗ trợ \`Dotted\`, \`Square\`, \`Blank\` (đã bỏ \`Lines\`).
+          - **Sửa lỗi Dark Mode & tối ưu UI**:
+            - Sửa lỗi icon bị tối/chìm khi bật Dark Mode; tự động theo **Dark/Light Mode của hệ thống** (có thể đổi thủ công trong Cài đặt).
+            - Di chuyển nút **Layers** xuống góc phải ngay phía trên thanh công cụ dưới; bỏ icon S Pen thừa ở góc trên.
+            - Đổi hình thoi thành **Tam giác** trên thanh công cụ (Bút, Tẩy, Vuông, Tròn, Tam giác, Mũi tên, Đường thẳng, Chữ, Chọn).
+          - **Page Mode nhiều trang**: mặc định tạo sẵn **10 trang**, có thanh chuyển trang \`‹ 1/10 ›\` và nút \`+\` thêm trang mới.
+          - **Menu Dự án & Auto-Save**: màn hình quản lý nhiều dự án ngoài, thoát ra là tự động lưu.
+          - **Tùy chỉnh thao tác ngón tay & ưu tiên S Pen**: mặc định S Pen luôn vẽ, 1 ngón kéo di chuyển canvas (Pan), chạm 2 ngón Undo, chạm 3 ngón Redo (tùy chỉnh trong Cài đặt).
+          - **Tự mở app khi rút S Pen (Shizuku — Không cần Root)**: tích hợp trực tiếp từ S Pen Launch Lab, hỗ trợ cả shortcut màn hình khóa (\`ROLE_NOTES\`).
+          - **Auto Update trong app**: tự kiểm tra bản mới từ GitHub Releases và cài đè trực tiếp.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
-          - File \`spen-launch-lab-${LAB_TAG}.apk\` dùng để test cả 4 cơ chế tự mở app khi rút S Pen trên máy Samsung thực tế và xuất báo cáo log.
+          - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

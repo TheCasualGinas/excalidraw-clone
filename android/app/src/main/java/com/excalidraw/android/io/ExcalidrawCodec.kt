@@ -206,14 +206,6 @@ object ExcalidrawCodec {
                     put("width", norm.width.toDouble())
                     put("height", norm.height.toDouble())
                     put(
-                        "type",
-                        when (norm.kind) {
-                            ShapeKind.RECTANGLE -> "rectangle"
-                            ShapeKind.ELLIPSE -> "ellipse"
-                            ShapeKind.DIAMOND -> "diamond"
-                        }
-                    )
-                    put(
                         "backgroundColor",
                         if (norm.fillStyle == FillStyle.NONE) "transparent" else ExcalidrawPalette.colorIntToHex(norm.fillColor)
                     )
@@ -226,10 +218,37 @@ object ExcalidrawCodec {
                         }
                     )
                     put("strokeStyle", norm.strokeStyle.toExcalidrawString())
-                    if (norm.kind == ShapeKind.RECTANGLE) {
-                        put("roundness", buildJsonObject { put("type", 3) })
+                    if (norm.kind == ShapeKind.TRIANGLE) {
+                        // Excalidraw v2 represents triangles as closed 4-point polygon lines
+                        put("type", "line")
+                        put("roundness", JsonNull)
+                        put("polygon", true)
+                        put("startBinding", JsonNull)
+                        put("endBinding", JsonNull)
+                        put("startArrowhead", JsonNull)
+                        put("endArrowhead", JsonNull)
+                        put("lastCommittedPoint", JsonNull)
+                        put("points", buildJsonArray {
+                            add(buildJsonArray { add(JsonPrimitive(norm.width * 0.5)); add(JsonPrimitive(0.0)) })
+                            add(buildJsonArray { add(JsonPrimitive(norm.width.toDouble())); add(JsonPrimitive(norm.height.toDouble())) })
+                            add(buildJsonArray { add(JsonPrimitive(0.0)); add(JsonPrimitive(norm.height.toDouble())) })
+                            add(buildJsonArray { add(JsonPrimitive(norm.width * 0.5)); add(JsonPrimitive(0.0)) })
+                        })
                     } else {
-                        put("roundness", buildJsonObject { put("type", 2) })
+                        put(
+                            "type",
+                            when (norm.kind) {
+                                ShapeKind.RECTANGLE -> "rectangle"
+                                ShapeKind.ELLIPSE -> "ellipse"
+                                ShapeKind.DIAMOND -> "diamond"
+                                ShapeKind.TRIANGLE -> "line"
+                            }
+                        )
+                        if (norm.kind == ShapeKind.RECTANGLE) {
+                            put("roundness", buildJsonObject { put("type", 3) })
+                        } else {
+                            put("roundness", buildJsonObject { put("type", 2) })
+                        }
                     }
                 }
 

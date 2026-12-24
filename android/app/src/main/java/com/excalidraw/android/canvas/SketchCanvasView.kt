@@ -9,7 +9,8 @@ import android.view.MotionEvent
 import android.view.View
 import com.excalidraw.android.model.CanvasMode
 import com.excalidraw.android.model.FillStyle
-import com.excalidraw.android.model.InputMode
+import com.excalidraw.android.model.FingerGestureAction
+import com.excalidraw.android.model.GestureSettings
 import com.excalidraw.android.model.ShapeKind
 import com.excalidraw.android.model.SketchDocument
 import com.excalidraw.android.model.SketchElement
@@ -26,9 +27,14 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * High-performance low-latency native Android View tailored for Samsung S Pen & stylus sketching.
- * Supports Infinite Mode & Page Mode (dotted/lines/square/blank), 3-tier layer bitmap caching,
- * S Pen side-button instant eraser, and Select move + resize handles (for Images & Shapes).
+ * Low-latency S Pen & multi-touch Canvas View:
+ * - S Pen (TOOL_TYPE_STYLUS) always takes priority to draw/edit with unbuffered 120Hz dispatch,
+ *   pressure sensitivity, hover nib, and side-button instant Eraser.
+ * - Customizable finger gestures via [GestureSettings]:
+ *   * 1-finger drag: Pan (default), Draw, Eraser, or None
+ *   * 2-finger pinch/drag: Zoom & Pan
+ *   * 2-finger tap: Undo (default) or any customizable [FingerGestureAction]
+ *   * 3-finger tap: Redo (default) or any customizable [FingerGestureAction]
  */
 class SketchCanvasView(
     context: Context,
@@ -39,7 +45,7 @@ class SketchCanvasView(
 
     private var document: SketchDocument = SketchDocument()
     private var activeTool: ToolType = ToolType.PEN
-    private var inputMode: InputMode = InputMode.SPEN_PRIORITY
+    private var gestureSettings: GestureSettings = GestureSettings()
     private var strokeColor: Int = 0xFF1E1E1E.toInt()
     private var fillColor: Int = 0x00000000
     private var fillStyle: FillStyle = FillStyle.NONE
@@ -59,6 +65,7 @@ class SketchCanvasView(
     var onViewportChanged: ((ViewportState) -> Unit)? = null
     var onStylusSideButtonEraserChanged: ((Boolean) -> Unit)? = null
     var onActiveLayerBlocked: ((String) -> Unit)? = null
+    var onFingerGestureTriggered: ((FingerGestureAction) -> Unit)? = null
 
     private enum class Interaction {
         NONE,
@@ -93,10 +100,18 @@ class SketchCanvasView(
     private var resizePreviewWidth = 0f
     private var resizePreviewHeight = 0f
 
+    // Pan & Zoom + Multi-finger Tap recognizer state
     private var panLastFocusX = 0f
     private var panLastFocusY = 0f
     private var pinchLastSpan = 0f
     private var panPointerCount = 0
+
+    private var multiTouchStartTimeMs = 0L
+    private var multiTouchMaxPointers = 0
+    private var multiTouchTotalMovePx = 0f
+    private var multiTouchEligibleTap = false
+    private var multiTouchViewportSnapshot: ViewportState? = null
+    private val tapSlopPx: Float = 28f * resources.displayMetrics.density
 
     private var hoverVisible = false
     private var hoverScreenX = 0f
@@ -126,8 +141,8 @@ class SketchCanvasView(
 
     fun computeFitPageViewport(): ViewportState {
         if (width <= 0 || height <= 0) return ViewportState()
-        val padX = width * 0.06f
-        val padY = height * 0.14f
+        val padX = width * 0.05f
+        val padY = height * 0.13f
         val availW = max(100f, width - padX * 2f)
         val availH = max(100f, height - padY * 2f)
         val zoom = min(availW / document.pageWidth, availH / document.pageHeight)
@@ -140,7 +155,7 @@ class SketchCanvasView(
     fun updateState(
         document: SketchDocument,
         tool: ToolType,
-        inputMode: InputMode,
+        gestureSettings: GestureSettings,
         strokeColor: Int,
         fillColor: Int,
         fillStyle: FillStyle,
@@ -150,13 +165,13 @@ class SketchCanvasView(
         selectedElementId: String?,
         viewport: ViewportState
     ) {
-        val modeChangedToPage = this.document.canvasMode != CanvasMode.PAGE &&
-            document.canvasMode == CanvasMode.PAGE
+        val switchedToPage = (this.document.canvasMode != CanvasMode.PAGE && document.canvasMode == CanvasMode.PAGE) ||
+            (document.canvasMode == CanvasMode.PAGE && this.document.id != document.id)
         val docChanged = this.document != document
         val vpChanged = this.viewport != viewport && interaction != Interaction.PAN_ZOOM
         this.document = document
         this.activeTool = tool
-        this.inputMode = inputMode
+        this.gestureSettings = gestureSettings
         this.strokeColor = strokeColor
         this.fillColor = fillColor
         this.fillStyle = fillStyle
@@ -164,14 +179,14 @@ class SketchCanvasView(
         this.strokeStyle = strokeStyle
         this.roughness = roughness
         this.selectedElementId = selectedElementId
-        if (modeChangedToPage && width > 0 && height > 0) {
+        if (switchedToPage && width > 0 && height > 0) {
             val fitted = computeFitPageViewport()
             this.viewport = fitted
             onViewportChanged?.invoke(fitted)
         } else if (vpChanged) {
             this.viewport = viewport
         }
-        if (docChanged || vpChanged || modeChangedToPage) {
+        if (docChanged || vpChanged || switchedToPage) {
             cacheManager.syncCaches(
                 document = this.document,
                 viewport = this.viewport,
@@ -234,19 +249,31 @@ class SketchCanvasView(
         if (isStylus) {
             lastStylusTimestampMs = SystemClock.uptimeMillis()
             hoverVisible = false
+            resetMultiTouchTap()
             if (action == MotionEvent.ACTION_DOWN) {
                 requestUnbufferedDispatch(event)
             }
         }
 
-        // 2+ finger pan/zoom
+        // ==================== Multi-finger (2+ fingers) Pinch/Pan & 2/3-Finger Tap ====================
         if (!isStylus && event.pointerCount >= 2) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (multiTouchMaxPointers < 2) {
+                    multiTouchStartTimeMs = SystemClock.uptimeMillis()
+                    multiTouchTotalMovePx = 0f
+                    multiTouchEligibleTap = true
+                    multiTouchViewportSnapshot = viewport
+                }
+                multiTouchMaxPointers = max(multiTouchMaxPointers, event.pointerCount)
+            }
+
             if (interaction != Interaction.PAN_ZOOM) {
                 cancelInProgressDrawing()
                 beginPanZoom(event)
             } else {
                 updatePanZoom(event)
             }
+
             if (action == MotionEvent.ACTION_POINTER_UP && event.pointerCount <= 2) {
                 val remainingIdx = if (event.actionIndex == 0) 1 else 0
                 panLastFocusX = event.getX(remainingIdx)
@@ -257,38 +284,119 @@ class SketchCanvasView(
             return true
         }
 
-        // Single finger behavior
+        // ==================== Single Finger Path (follows GestureSettings) ====================
         if (!isStylus) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                multiTouchStartTimeMs = SystemClock.uptimeMillis()
+                multiTouchMaxPointers = 1
+                multiTouchTotalMovePx = 0f
+                multiTouchEligibleTap = true
+                multiTouchViewportSnapshot = viewport
+            }
+
+            // Detect completed 2-finger or 3-finger tap when last finger lifts
+            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) &&
+                multiTouchMaxPointers >= 2
+            ) {
+                val duration = SystemClock.uptimeMillis() - multiTouchStartTimeMs
+                val wasTap = action == MotionEvent.ACTION_UP &&
+                    multiTouchEligibleTap &&
+                    duration <= 340L &&
+                    multiTouchTotalMovePx <= tapSlopPx
+
+                val tapCount = multiTouchMaxPointers
+                val snapshot = multiTouchViewportSnapshot
+                resetMultiTouchTap()
+
+                if (wasTap) {
+                    // Restore exact viewport so tiny 2px jitter during tap never shifts canvas
+                    if (snapshot != null) {
+                        viewport = snapshot
+                    }
+                    interaction = Interaction.NONE
+                    panPointerCount = 0
+                    pinchLastSpan = 0f
+                    cacheManager.syncCaches(document, viewport, pendingEraseIds, deferForViewportGesture = false)
+                    val tapAction = when (tapCount) {
+                        2 -> gestureSettings.twoFingerTap
+                        else -> gestureSettings.threeFingerTap
+                    }
+                    if (tapAction != FingerGestureAction.NONE) {
+                        onFingerGestureTriggered?.invoke(tapAction)
+                    }
+                    invalidate()
+                    return true
+                } else {
+                    finishPanZoom()
+                    return true
+                }
+            }
+
+            // Palm rejection cooldown after stylus activity
             val isPalmTouch = primaryToolType == MotionEvent.TOOL_TYPE_FINGER &&
                 (event.getTouchMajor(0) > 105f ||
                     (SystemClock.uptimeMillis() - lastStylusTimestampMs) < 350L)
 
-            if (inputMode == InputMode.SPEN_PRIORITY) {
-                when (action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        beginPanZoom(event)
-                        return true
+            val fingerMode = if (gestureSettings.stylusPriority) {
+                gestureSettings.oneFingerDrag
+            } else {
+                FingerGestureAction.DRAW
+            }
+
+            when (fingerMode) {
+                FingerGestureAction.PAN -> {
+                    when (action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            beginPanZoom(event)
+                            return true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (interaction == Interaction.PAN_ZOOM) updatePanZoom(event)
+                            return true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            finishPanZoom()
+                            return true
+                        }
                     }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (interaction == Interaction.PAN_ZOOM) updatePanZoom(event)
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        finishPanZoom()
-                        return true
-                    }
+                    return true
                 }
-                return true
-            } else if (isPalmTouch && interaction == Interaction.NONE) {
-                return true
+
+                FingerGestureAction.NONE -> {
+                    if (interaction == Interaction.PAN_ZOOM && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                        finishPanZoom()
+                    }
+                    return true
+                }
+
+                FingerGestureAction.ERASER, FingerGestureAction.DRAW -> {
+                    if (isPalmTouch && interaction == Interaction.NONE) {
+                        return true
+                    }
+                    // Fall through to drawing/erasing handler below!
+                }
+
+                else -> {
+                    // Fallback to pan for non-drag actions
+                    if (action == MotionEvent.ACTION_DOWN) beginPanZoom(event)
+                    else if (action == MotionEvent.ACTION_MOVE && interaction == Interaction.PAN_ZOOM) updatePanZoom(event)
+                    else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) finishPanZoom()
+                    return true
+                }
             }
         }
 
+        // ==================== Stylus (or Finger when configured to Draw/Erase) ====================
         val sideButtonEraser = isStylus && (
             isStylusSideButtonPressed(event) || primaryToolType == MotionEvent.TOOL_TYPE_ERASER
             )
         updateSideButtonState(sideButtonEraser)
-        val effectiveTool = if (sideButtonEraser) ToolType.ERASER else activeTool
+        val fingerForcedEraser = !isStylus && gestureSettings.stylusPriority &&
+            gestureSettings.oneFingerDrag == FingerGestureAction.ERASER
+        val effectiveTool = when {
+            sideButtonEraser || fingerForcedEraser -> ToolType.ERASER
+            else -> activeTool
+        }
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
@@ -329,7 +437,7 @@ class SketchCanvasView(
                         invalidate()
                     }
 
-                    ToolType.RECTANGLE, ToolType.ELLIPSE, ToolType.DIAMOND -> {
+                    ToolType.RECTANGLE, ToolType.ELLIPSE, ToolType.TRIANGLE -> {
                         interaction = Interaction.DRAW_SHAPE
                         dragStartWorldX = wx
                         dragStartWorldY = wy
@@ -466,7 +574,6 @@ class SketchCanvasView(
                         val rawW = max(36f, wx - el.x)
                         val rawH = max(36f, wy - el.y)
                         if (el is SketchElement.Image && el.width > 1f && el.height > 1f) {
-                            // Keep exact aspect ratio when resizing images!
                             val ratio = el.width / el.height
                             resizePreviewWidth = rawW
                             resizePreviewHeight = max(36f, rawW / ratio)
@@ -575,10 +682,15 @@ class SketchCanvasView(
         return super.onTouchEvent(event)
     }
 
+    private fun resetMultiTouchTap() {
+        multiTouchMaxPointers = 0
+        multiTouchTotalMovePx = 0f
+        multiTouchEligibleTap = false
+        multiTouchViewportSnapshot = null
+    }
+
     private fun handleSelectDown(wx: Float, wy: Float) {
         val activeLayer = document.activeLayer
-
-        // First check if user grabbed the bottom-right resize knob of the currently selected element
         val currentSelected = selectedElementId?.let { id -> activeLayer.elements.find { it.id == id } }
         if (currentSelected != null && HitTest.hitTestResizeHandle(currentSelected, wx, wy, viewport.zoom)) {
             if (activeLayer.isLocked) {
@@ -658,6 +770,11 @@ class SketchCanvasView(
 
         val dx = fx - panLastFocusX
         val dy = fy - panLastFocusY
+        val stepMove = hypot(dx, dy) + if (count >= 2 && pinchLastSpan > 0f) abs(span - pinchLastSpan) else 0f
+        multiTouchTotalMovePx += stepMove
+        if (multiTouchTotalMovePx > tapSlopPx) {
+            multiTouchEligibleTap = false
+        }
 
         var newZoom = viewport.zoom
         var newOffsetX = viewport.offsetX + dx
@@ -705,8 +822,6 @@ class SketchCanvasView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-
-        // 1. Infinite Mode or Page Mode background & pattern
         renderer.drawViewportBackground(canvas, document, viewport, width, height)
 
         cacheManager.ensureSize(width, height)
@@ -715,14 +830,9 @@ class SketchCanvasView(
         }
 
         val activeLayer = document.activeLayer
-
-        // 2. Tier 1: Below-active layers cache blit
         cacheManager.drawBelowActive(canvas, viewport)
-
-        // 3. Tier 2: Active layer static cache blit
         cacheManager.drawActiveStatic(canvas, activeLayer, viewport)
 
-        // 4. Live stroke / shape / drag / resize overlay
         val hasLiveOverlay = liveFreeDrawPoints.isNotEmpty() ||
             liveShapePreview != null ||
             liveLinearPreview != null ||
@@ -774,10 +884,8 @@ class SketchCanvasView(
             canvas.restore()
         }
 
-        // 5. Tier 3: Above-active layers cache blit
         cacheManager.drawAboveActive(canvas, viewport)
 
-        // 6. Live Eraser ring
         if (interaction == Interaction.ERASE) {
             val sx = viewport.worldToScreenX(lastEraseWorldX)
             val sy = viewport.worldToScreenY(lastEraseWorldY)
@@ -785,7 +893,6 @@ class SketchCanvasView(
             canvas.drawCircle(sx, sy, r, eraserTrailPaint)
         }
 
-        // 7. S Pen hover nib preview
         if (hoverVisible) {
             if (isSideButtonEraserActive || activeTool == ToolType.ERASER) {
                 val r = max(14f, strokeWidth * 2.2f)
@@ -836,7 +943,7 @@ class SketchCanvasView(
 
     private fun ToolType.toShapeKind(): ShapeKind = when (this) {
         ToolType.ELLIPSE -> ShapeKind.ELLIPSE
-        ToolType.DIAMOND -> ShapeKind.DIAMOND
+        ToolType.TRIANGLE -> ShapeKind.TRIANGLE
         else -> ShapeKind.RECTANGLE
     }
 }

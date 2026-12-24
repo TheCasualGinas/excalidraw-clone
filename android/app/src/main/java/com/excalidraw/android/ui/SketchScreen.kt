@@ -1,6 +1,7 @@
 package com.excalidraw.android.ui
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -37,15 +39,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.CropSquare
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Diamond
-import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -53,16 +54,15 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.HorizontalRule
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Title
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,6 +97,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -112,7 +115,7 @@ import com.excalidraw.android.model.CanvasMode
 import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.FillStyle
-import com.excalidraw.android.model.InputMode
+import com.excalidraw.android.model.FingerGestureAction
 import com.excalidraw.android.model.Layer
 import com.excalidraw.android.model.StrokeStyle
 import com.excalidraw.android.model.ToolType
@@ -124,11 +127,11 @@ import com.excalidraw.android.viewmodel.SketchViewModel
 import kotlin.math.roundToInt
 
 data class FileMenuActions(
-    val onNewDocument: () -> Unit,
+    val onBackToProjects: () -> Unit,
+    val onOpenSettings: () -> Unit,
     val onInsertImage: () -> Unit,
     val onSaveProject: () -> Unit,
     val onOpenProject: () -> Unit,
-    val onImportExcalidraw: () -> Unit,
     val onExportExcalidrawSave: () -> Unit,
     val onExportExcalidrawShare: () -> Unit,
     val onExportPngSave: () -> Unit,
@@ -154,6 +157,17 @@ fun SketchScreen(
     var canvasViewRef by remember { mutableStateOf<SketchCanvasView?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // System back button auto-saves and returns cleanly to the outer Projects Menu
+    BackHandler {
+        if (showStylePanel) {
+            showStylePanel = false
+        } else if (uiState.isImmersiveMode) {
+            viewModel.toggleImmersiveMode()
+        } else {
+            fileActions.onBackToProjects()
+        }
+    }
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage
@@ -187,6 +201,15 @@ fun SketchScreen(
                     onViewportChanged = { vp -> viewModel.updateViewport(vp) }
                     onStylusSideButtonEraserChanged = { active -> viewModel.setStylusSideButtonEraser(active) }
                     onActiveLayerBlocked = { reason -> viewModel.showMessage(reason) }
+                    onFingerGestureTriggered = { action ->
+                        when (action) {
+                            FingerGestureAction.UNDO -> viewModel.undo()
+                            FingerGestureAction.REDO -> viewModel.redo()
+                            FingerGestureAction.TOGGLE_LAYERS -> showLayersSheet = !showLayersSheet
+                            FingerGestureAction.TOGGLE_FULLSCREEN -> viewModel.toggleImmersiveMode()
+                            else -> Unit
+                        }
+                    }
                     canvasViewRef = this
                 }
             },
@@ -195,7 +218,7 @@ fun SketchScreen(
                 view.updateState(
                     document = uiState.document,
                     tool = uiState.activeTool,
-                    inputMode = uiState.inputMode,
+                    gestureSettings = uiState.gestureSettings,
                     strokeColor = uiState.strokeColor,
                     fillColor = uiState.fillColor,
                     fillStyle = uiState.fillStyle,
@@ -208,7 +231,7 @@ fun SketchScreen(
             }
         )
 
-        // 2. Compact Floating Top Bar (412dp portrait safe-area layout)
+        // 2. Clean Floating Top Bar (Dark Mode fixed with explicit contentColor; S Pen pill removed; Page pill in Page Mode)
         AnimatedVisibility(
             visible = !uiState.isImmersiveMode,
             enter = fadeIn() + slideInVertically { -it },
@@ -221,14 +244,13 @@ fun SketchScreen(
         ) {
             CompactTopBar(
                 uiState = uiState,
+                onBackToProjects = fileActions.onBackToProjects,
                 onOpenFileMenu = { showFileMenu = true },
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
-                onToggleInputMode = { viewModel.toggleInputMode() },
-                onOpenLayers = {
-                    showStylePanel = false
-                    showLayersSheet = true
-                },
+                onPrevPage = { viewModel.prevPage() },
+                onNextPage = { viewModel.nextPage() },
+                onAddPage = { viewModel.addPage() },
                 onToggleImmersive = {
                     showStylePanel = false
                     viewModel.toggleImmersiveMode()
@@ -236,7 +258,7 @@ fun SketchScreen(
             )
         }
 
-        // Tiny exit button when in Zen / Immersive Fullscreen mode
+        // Exit button in Zen / Immersive Fullscreen mode
         AnimatedVisibility(
             visible = uiState.isImmersiveMode,
             enter = fadeIn(),
@@ -249,7 +271,8 @@ fun SketchScreen(
             Surface(
                 onClick = { viewModel.toggleImmersiveMode() },
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shadowElevation = 2.dp
             ) {
                 Icon(
@@ -263,68 +286,69 @@ fun SketchScreen(
             }
         }
 
-        // Subtle active layer indicator pill when active layer is locked or hidden
+        // Subtle live indicator ONLY when S Pen side-button Eraser is actively held or active layer is locked/hidden
         val activeLayer = uiState.document.activeLayer
-        if (!uiState.isImmersiveMode && (activeLayer.isLocked || !activeLayer.isVisible)) {
+        val topStatusAlert: String? = when {
+            uiState.isStylusSideButtonEraser -> "Eraser (Nút S Pen)"
+            activeLayer.isLocked -> "${activeLayer.name} đang khóa"
+            !activeLayer.isVisible -> "${activeLayer.name} đang ẩn"
+            else -> null
+        }
+        if (!uiState.isImmersiveMode && topStatusAlert != null) {
             Surface(
-                onClick = { showLayersSheet = true },
+                onClick = { if (!uiState.isStylusSideButtonEraser) showLayersSheet = true },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 56.dp),
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.92f),
+                contentColor = Color.White,
                 shadowElevation = 3.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (activeLayer.isLocked) "${activeLayer.name} đang khóa" else "${activeLayer.name} đang ẩn",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
-                    )
+                    if (!uiState.isStylusSideButtonEraser) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(text = topStatusAlert, style = MaterialTheme.typography.labelSmall, color = Color.White)
                 }
             }
         }
 
-        // Selected element quick action bar (Delete + hint to drag corner knob)
+        // Selected element quick delete pill
         if (!uiState.isImmersiveMode && uiState.selectedElementId != null) {
             Surface(
                 onClick = { viewModel.deleteSelectedElement() },
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(Alignment.BottomStart)
                     .navigationBarsPadding()
-                    .padding(bottom = 74.dp),
+                    .padding(start = 14.dp, bottom = 74.dp),
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.error,
+                contentColor = Color.White,
                 shadowElevation = 4.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = "Xóa đối tượng",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Icon(Icons.Rounded.Delete, contentDescription = "Xóa đối tượng", tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Xóa đối tượng", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                    Text("Xóa", style = MaterialTheme.typography.labelMedium, color = Color.White)
                 }
             }
         }
 
-        // 3. Expandable Style + Canvas Mode/Pattern Popover & Compact Floating Bottom Tool Dock
+        // 3. Bottom Area: Floating Layers button (above right of dock) + Style Popover + Bottom Tool Dock
         AnimatedVisibility(
             visible = !uiState.isImmersiveMode,
             enter = fadeIn() + slideInVertically { it },
@@ -339,6 +363,44 @@ fun SketchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Floating Layers button positioned right above the right side of the bottom tool dock
+                if (!showStylePanel) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 2.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Surface(
+                            onClick = { showLayersSheet = true },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shadowElevation = 4.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = "Quản lý Layer",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "${uiState.document.layers.size}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
                 AnimatedVisibility(
                     visible = showStylePanel,
                     enter = fadeIn() + slideInVertically { it / 2 },
@@ -352,7 +414,6 @@ fun SketchScreen(
                         onStrokeWidth = { viewModel.setStrokeWidth(it) },
                         onStrokeStyle = { viewModel.setStrokeStyle(it) },
                         onToggleRoughness = { viewModel.toggleRoughness() },
-                        onToggleDarkCanvas = { viewModel.toggleDarkCanvas() },
                         onSelectCanvasMode = { viewModel.setCanvasMode(it) },
                         onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
                         onResetZoom = resetViewHandler,
@@ -360,7 +421,7 @@ fun SketchScreen(
                     )
                 }
 
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
 
                 CompactBottomToolDock(
                     activeTool = if (uiState.isStylusSideButtonEraser) ToolType.ERASER else uiState.activeTool,
@@ -379,7 +440,7 @@ fun SketchScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 70.dp)
+                .padding(bottom = 72.dp)
         )
     }
 
@@ -431,7 +492,7 @@ fun SketchScreen(
         )
     }
 
-    // 7. Insert Image options dialog (Current layer vs New layer + Layer Opacity slider)
+    // 7. Insert Image options dialog
     uiState.pendingImageImport?.let { pending ->
         InsertImageOptionsDialog(
             pending = pending,
@@ -449,38 +510,35 @@ fun SketchScreen(
             }
         )
     }
-
-    // 8. In-App Auto Update Dialog
-    AppUpdateDialog(
-        updateState = uiState.updateState,
-        onDismiss = { viewModel.setUpdateState(UpdateUiState.Idle) },
-        onDownload = { info -> fileActions.onDownloadUpdate(info) },
-        onInstall = { path -> fileActions.onInstallUpdate(path) }
-    )
 }
 
 @Composable
 private fun CompactTopBar(
     uiState: SketchUiState,
+    onBackToProjects: () -> Unit,
     onOpenFileMenu: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onToggleInputMode: () -> Unit,
-    onOpenLayers: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onAddPage: () -> Unit,
     onToggleImmersive: () -> Unit
 ) {
     val hasUpdateBadge = uiState.updateState is UpdateUiState.Available ||
         uiState.updateState is UpdateUiState.ReadyToInstall
+    val iconColor = MaterialTheme.colorScheme.onSurface
+    val disabledIconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left pill: Menu + Undo + Redo
+        // Left pill: Back to Projects + Menu + Undo + Redo
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            contentColor = iconColor,
             shadowElevation = 3.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -488,15 +546,28 @@ private fun CompactTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 2.dp)
             ) {
+                IconButton(onClick = onBackToProjects, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Danh sách dự án",
+                        tint = iconColor,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
                 Box {
-                    IconButton(onClick = onOpenFileMenu, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Rounded.Menu, contentDescription = "Menu file", modifier = Modifier.size(20.dp))
+                    IconButton(onClick = onOpenFileMenu, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.Menu,
+                            contentDescription = "Menu",
+                            tint = iconColor,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
                     if (hasUpdateBadge) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 7.dp, end = 7.dp)
+                                .padding(top = 6.dp, end = 6.dp)
                                 .size(8.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.error)
@@ -506,118 +577,106 @@ private fun CompactTopBar(
                 IconButton(
                     onClick = onUndo,
                     enabled = uiState.canUndo,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.Undo,
                         contentDescription = "Undo",
-                        modifier = Modifier.size(19.dp)
+                        tint = if (uiState.canUndo) iconColor else disabledIconColor,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
                     onClick = onRedo,
                     enabled = uiState.canRedo,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.Redo,
                         contentDescription = "Redo",
-                        modifier = Modifier.size(19.dp)
+                        tint = if (uiState.canRedo) iconColor else disabledIconColor,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        // Center pill: S Pen Mode / Live Side-Button Eraser indicator
-        val isSideEraser = uiState.isStylusSideButtonEraser
-        val pillBg = when {
-            isSideEraser -> MaterialTheme.colorScheme.error
-            uiState.inputMode == InputMode.SPEN_PRIORITY -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-        }
-        val pillFg = when {
-            isSideEraser -> Color.White
-            uiState.inputMode == InputMode.SPEN_PRIORITY -> MaterialTheme.colorScheme.onPrimaryContainer
-            else -> MaterialTheme.colorScheme.onSurface
-        }
-        Surface(
-            onClick = onToggleInputMode,
-            shape = RoundedCornerShape(20.dp),
-            color = pillBg,
-            shadowElevation = 3.dp,
-            border = BorderStroke(
-                1.dp,
-                if (isSideEraser) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
-            )
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+        // Center pill: Page Navigator (ONLY shown in Page Mode)
+        if (uiState.document.canvasMode == CanvasMode.PAGE) {
+            val cur = uiState.document.currentPageIndex + 1
+            val total = uiState.document.pageCount
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = iconColor,
+                shadowElevation = 3.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Icon(
-                    imageVector = if (uiState.inputMode == InputMode.SPEN_PRIORITY || isSideEraser) {
-                        Icons.Rounded.Draw
-                    } else {
-                        Icons.Rounded.TouchApp
-                    },
-                    contentDescription = "Chế độ bút",
-                    tint = pillFg,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = when {
-                        isSideEraser -> "Eraser"
-                        uiState.inputMode == InputMode.SPEN_PRIORITY -> "S Pen"
-                        else -> "Touch"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = pillFg,
-                    maxLines = 1
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    IconButton(
+                        onClick = onPrevPage,
+                        enabled = cur > 1,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.ChevronLeft,
+                            contentDescription = "Trang trước",
+                            tint = if (cur > 1) iconColor else disabledIconColor,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Text(
+                        text = "$cur/$total",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = iconColor,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                    IconButton(
+                        onClick = onNextPage,
+                        enabled = cur < total,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = "Trang sau",
+                            tint = if (cur < total) iconColor else disabledIconColor,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onAddPage,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = "Thêm trang mới",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 
-        // Right pill: Layers (with count badge) + Fullscreen
+        // Right pill: Fullscreen only (Layers moved to bottom-right thumb zone!)
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            contentColor = iconColor,
             shadowElevation = 3.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(onClick = onOpenLayers)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Layers,
-                        contentDescription = "Quản lý Layer",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = "${uiState.document.layers.size}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(onClick = onToggleImmersive, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Rounded.Fullscreen,
-                        contentDescription = "Toàn màn hình",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+            IconButton(onClick = onToggleImmersive, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    Icons.Rounded.Fullscreen,
+                    contentDescription = "Toàn màn hình",
+                    tint = iconColor,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -635,6 +694,7 @@ private fun CompactBottomToolDock(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 5.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -667,7 +727,7 @@ private fun CompactBottomToolDock(
 
                 ToolButton(
                     selected = activeTool == ToolType.RECTANGLE,
-                    contentDescription = "Hình chữ nhật",
+                    contentDescription = "Hình vuông / chữ nhật",
                     onClick = { onSelectTool(ToolType.RECTANGLE) }
                 ) { tint ->
                     Icon(Icons.Rounded.CropSquare, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
@@ -682,11 +742,11 @@ private fun CompactBottomToolDock(
                 }
 
                 ToolButton(
-                    selected = activeTool == ToolType.DIAMOND,
-                    contentDescription = "Hình thoi",
-                    onClick = { onSelectTool(ToolType.DIAMOND) }
+                    selected = activeTool == ToolType.TRIANGLE,
+                    contentDescription = "Hình tam giác",
+                    onClick = { onSelectTool(ToolType.TRIANGLE) }
                 ) { tint ->
-                    Icon(Icons.Rounded.Diamond, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    TriangleGlyph(tint = tint, modifier = Modifier.size(20.dp))
                 }
 
                 ToolButton(
@@ -805,6 +865,25 @@ private fun EraserGlyph(tint: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun TriangleGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.16f)
+            lineTo(w * 0.86f, h * 0.82f)
+            lineTo(w * 0.14f, h * 0.82f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
 private fun CompactStylePanel(
     uiState: SketchUiState,
     onStrokeColor: (Int) -> Unit,
@@ -813,7 +892,6 @@ private fun CompactStylePanel(
     onStrokeWidth: (Float) -> Unit,
     onStrokeStyle: (StrokeStyle) -> Unit,
     onToggleRoughness: () -> Unit,
-    onToggleDarkCanvas: () -> Unit,
     onSelectCanvasMode: (CanvasMode) -> Unit,
     onSelectCanvasPattern: (CanvasPattern) -> Unit,
     onResetZoom: () -> Unit,
@@ -827,6 +905,7 @@ private fun CompactStylePanel(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 6.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -843,11 +922,10 @@ private fun CompactStylePanel(
             ) {
                 Text("Bút & Trang vẽ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Đóng", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
                 }
             }
 
-            // Stroke color palette
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -871,7 +949,6 @@ private fun CompactStylePanel(
                 }
             }
 
-            // Stroke width presets + fine slider
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -910,7 +987,6 @@ private fun CompactStylePanel(
                 )
             }
 
-            // Fill color row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -947,7 +1023,6 @@ private fun CompactStylePanel(
 
             HorizontalDivider()
 
-            // Canvas Mode (Infinite / Page) & Pattern selector (Lines strictly only in Page Mode)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -958,17 +1033,13 @@ private fun CompactStylePanel(
                 FilterChip(
                     selected = mode == CanvasMode.INFINITE,
                     onClick = { onSelectCanvasMode(CanvasMode.INFINITE) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(15.dp))
-                    },
+                    leadingIcon = { Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Infinite", style = MaterialTheme.typography.labelSmall) }
                 )
                 FilterChip(
                     selected = mode == CanvasMode.PAGE,
                     onClick = { onSelectCanvasMode(CanvasMode.PAGE) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(15.dp))
-                    },
+                    leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Page", style = MaterialTheme.typography.labelSmall) }
                 )
                 Box(
@@ -986,7 +1057,6 @@ private fun CompactStylePanel(
                 }
             }
 
-            // Quick toggles: Rough/Smooth, Dashed, Fill style, Theme, Zoom reset
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1036,23 +1106,9 @@ private fun CompactStylePanel(
                     )
                 }
                 FilterChip(
-                    selected = uiState.document.isDarkTheme,
-                    onClick = onToggleDarkCanvas,
-                    leadingIcon = {
-                        Icon(
-                            if (uiState.document.isDarkTheme) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    label = { Text(if (uiState.document.isDarkTheme) "Tối" else "Sáng", style = MaterialTheme.typography.labelSmall) }
-                )
-                FilterChip(
                     selected = false,
                     onClick = onResetZoom,
-                    leadingIcon = {
-                        Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(15.dp))
-                    },
+                    leadingIcon = { Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("${(uiState.viewport.zoom * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall) }
                 )
             }
@@ -1076,7 +1132,8 @@ private fun FileExportBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -1094,7 +1151,6 @@ private fun FileExportBottomSheet(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
             )
 
-            // Quick Canvas Mode & Pattern selector inside Menu
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1132,29 +1188,29 @@ private fun FileExportBottomSheet(
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
             FileMenuItem(
-                icon = Icons.Rounded.AddPhotoAlternate,
-                title = "Chèn ảnh vào Layer / Tạo Layer mới",
-                subtitle = "Hỗ trợ chọn ảnh từ máy, tùy chỉnh độ mờ (opacity) & phóng to/thu nhỏ"
+                icon = Icons.Rounded.Settings,
+                title = "Cài đặt Bút, Cử chỉ, Shizuku & Dark Mode",
+                subtitle = "Tùy chỉnh 1/2/3 ngón tay, rút S Pen tự mở app & giao diện"
             ) {
                 onDismiss()
-                actions.onInsertImage()
+                actions.onOpenSettings()
             }
 
             FileMenuItem(
-                icon = Icons.Rounded.Add,
-                title = "Bản vẽ mới",
-                subtitle = "Tạo tài liệu trống mới"
+                icon = Icons.Rounded.AddPhotoAlternate,
+                title = "Chèn ảnh vào Layer / Tạo Layer mới",
+                subtitle = "Chọn ảnh từ máy, chỉnh độ mờ (opacity) & phóng to/thu nhỏ"
             ) {
                 onDismiss()
-                actions.onNewDocument()
+                actions.onInsertImage()
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
             FileMenuItem(
                 icon = Icons.Rounded.Save,
-                title = "Lưu file dự án gốc (giữ nguyên Layer)",
-                subtitle = "Lưu file .excalidrawproj.json đầy đủ tên, z-index, ảnh, khóa & opacity"
+                title = "Lưu file dự án gốc (giữ nguyên Layer & Trang)",
+                subtitle = "Xuất file .excalidrawproj.json ra bộ nhớ máy"
             ) {
                 onDismiss()
                 actions.onSaveProject()
@@ -1162,8 +1218,8 @@ private fun FileExportBottomSheet(
 
             FileMenuItem(
                 icon = Icons.Rounded.FolderOpen,
-                title = "Mở file dự án / .excalidraw",
-                subtitle = "Mở file dự án gốc hoặc file .excalidraw chuẩn"
+                title = "Mở file dự án / .excalidraw ngoài",
+                subtitle = "Nhập file dự án hoặc file .excalidraw chuẩn"
             ) {
                 onDismiss()
                 actions.onOpenProject()
@@ -1173,7 +1229,7 @@ private fun FileExportBottomSheet(
 
             ExportRowItem(
                 icon = Icons.Rounded.Image,
-                title = "Xuất ảnh PNG (gộp các layer đang hiện)",
+                title = "Xuất ảnh PNG (gộp layer đang hiện)",
                 onSave = {
                     onDismiss()
                     actions.onExportPngSave()
@@ -1216,7 +1272,7 @@ private fun FileExportBottomSheet(
                 is UpdateUiState.Available -> "Có bản mới ${st.info.tagName} — bấm để cài ngay!"
                 is UpdateUiState.ReadyToInstall -> "Đã tải xong ${st.info.tagName} — bấm để cài đặt"
                 is UpdateUiState.Checking -> "Đang kiểm tra bản mới..."
-                else -> "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} (tự kiểm tra từ GitHub)"
+                else -> "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
             }
             FileMenuItem(
                 icon = Icons.Rounded.SystemUpdate,
@@ -1314,11 +1370,7 @@ private fun InsertImageOptionsDialog(
                     Text("Độ mờ Layer (Opacity)", style = MaterialTheme.typography.labelMedium)
                     Text("${(opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
-                Slider(
-                    value = opacity,
-                    onValueChange = { opacity = it },
-                    valueRange = 0.1f..1f
-                )
+                Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.1f..1f)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0.3f to "30%", 0.5f to "50%", 1.0f to "100%").forEach { (v, lbl) ->
                         FilterChip(
@@ -1330,17 +1382,13 @@ private fun InsertImageOptionsDialog(
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = { onConfirm(createNewLayer, opacity) }) { Text("Chèn ảnh") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Hủy") }
-        }
+        confirmButton = { Button(onClick = { onConfirm(createNewLayer, opacity) }) { Text("Chèn ảnh") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
 }
 
 @Composable
-private fun AppUpdateDialog(
+fun AppUpdateDialog(
     updateState: UpdateUiState,
     onDismiss: () -> Unit,
     onDownload: (ReleaseUpdateInfo) -> Unit,
@@ -1351,34 +1399,25 @@ private fun AppUpdateDialog(
             val info = updateState.info
             val sizeMb = if (info.apkSizeBytes > 0) {
                 String.format("%.1f MB", info.apkSizeBytes / (1024.0 * 1024.0))
-            } else {
-                ""
-            }
+            } else ""
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Có bản cập nhật mới ${info.tagName}") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} → Mới: ${info.tagName}" +
+                            text = "Hiện tại: v${BuildConfig.VERSION_NAME} → Mới: ${info.tagName}" +
                                 if (sizeMb.isNotEmpty()) " ($sizeMb)" else "",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
                         if (info.releaseNotes.isNotBlank()) {
-                            Text(
-                                text = info.releaseNotes.take(400),
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            Text(text = info.releaseNotes.take(400), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 },
-                confirmButton = {
-                    Button(onClick = { onDownload(info) }) { Text("Tải & Cài đặt") }
-                },
-                dismissButton = {
-                    TextButton(onClick = onDismiss) { Text("Để sau") }
-                }
+                confirmButton = { Button(onClick = { onDownload(info) }) { Text("Tải & Cài đặt") } },
+                dismissButton = { TextButton(onClick = onDismiss) { Text("Để sau") } }
             )
         }
 
@@ -1392,10 +1431,7 @@ private fun AppUpdateDialog(
                             progress = { updateState.progressPercent / 100f },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text(
-                            text = "${updateState.progressPercent}%",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Text(text = "${updateState.progressPercent}%", style = MaterialTheme.typography.labelLarge)
                     }
                 },
                 confirmButton = {}
@@ -1406,18 +1442,9 @@ private fun AppUpdateDialog(
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Sẵn sàng cài đặt ${updateState.info.tagName}") },
-                text = {
-                    Text(
-                        "File cập nhật đã tải xong. Bấm Cài đặt để nâng cấp trực tiếp ngay trong app.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                confirmButton = {
-                    Button(onClick = { onInstall(updateState.apkFilePath) }) { Text("Cài đặt ngay") }
-                },
-                dismissButton = {
-                    TextButton(onClick = onDismiss) { Text("Đóng") }
-                }
+                text = { Text("File cập nhật đã tải xong. Bấm Cài đặt để nâng cấp trực tiếp ngay trong app.") },
+                confirmButton = { Button(onClick = { onInstall(updateState.apkFilePath) }) { Text("Cài đặt ngay") } },
+                dismissButton = { TextButton(onClick = onDismiss) { Text("Đóng") } }
             )
         }
 
@@ -1426,9 +1453,7 @@ private fun AppUpdateDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Đã là phiên bản mới nhất") },
                 text = { Text("Bạn đang dùng Excalidraw Clone v${updateState.currentVersion}.") },
-                confirmButton = {
-                    TextButton(onClick = onDismiss) { Text("OK") }
-                }
+                confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } }
             )
         }
 
@@ -1437,9 +1462,7 @@ private fun AppUpdateDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Không kiểm tra được cập nhật") },
                 text = { Text(updateState.message) },
-                confirmButton = {
-                    TextButton(onClick = onDismiss) { Text("Đóng") }
-                }
+                confirmButton = { TextButton(onClick = onDismiss) { Text("Đóng") } }
             )
         }
 
@@ -1456,9 +1479,7 @@ private fun FileMenuItem(
 ) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
-        leadingContent = {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        },
+        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         headlineContent = { Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle, style = MaterialTheme.typography.labelSmall) }
     )
@@ -1487,7 +1508,7 @@ private fun ExportRowItem(
         )
         TextButton(onClick = onSave) { Text("Lưu") }
         IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Rounded.Share, contentDescription = "Chia sẻ", modifier = Modifier.size(19.dp))
+            Icon(Icons.Rounded.Share, contentDescription = "Chia sẻ", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -1517,21 +1538,12 @@ private fun TextElementDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Cỡ chữ: ${fontSize.roundToInt()}px", style = MaterialTheme.typography.labelMedium)
                     Spacer(Modifier.width(8.dp))
-                    Slider(
-                        value = fontSize,
-                        onValueChange = { fontSize = it },
-                        valueRange = 14f..72f,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 14f..72f, modifier = Modifier.weight(1f))
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(text, fontSize) }) { Text("Xong") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Hủy") }
-        }
+        confirmButton = { TextButton(onClick = { onConfirm(text, fontSize) }) { Text("Xong") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
 }
 

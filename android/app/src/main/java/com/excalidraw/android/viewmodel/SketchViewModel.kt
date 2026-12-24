@@ -6,11 +6,14 @@ import com.excalidraw.android.model.CanvasMode
 import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.FillStyle
-import com.excalidraw.android.model.InputMode
+import com.excalidraw.android.model.GestureSettings
 import com.excalidraw.android.model.Layer
+import com.excalidraw.android.model.ProjectSummary
 import com.excalidraw.android.model.SketchDocument
 import com.excalidraw.android.model.SketchElement
+import com.excalidraw.android.model.SketchPage
 import com.excalidraw.android.model.StrokeStyle
+import com.excalidraw.android.model.ThemePreference
 import com.excalidraw.android.model.ToolType
 import com.excalidraw.android.model.ViewportState
 import com.excalidraw.android.model.newElementId
@@ -20,6 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlin.math.max
 import kotlin.math.min
+
+enum class ScreenRoute {
+    PROJECTS,
+    EDITOR
+}
 
 data class PendingTextRequest(
     val worldX: Float,
@@ -35,9 +43,13 @@ data class PendingImageImport(
 )
 
 data class SketchUiState(
+    val screenRoute: ScreenRoute = ScreenRoute.PROJECTS,
+    val projects: List<ProjectSummary> = emptyList(),
     val document: SketchDocument = SketchDocument(),
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val systemIsDark: Boolean = false,
     val activeTool: ToolType = ToolType.PEN,
-    val inputMode: InputMode = InputMode.SPEN_PRIORITY,
+    val gestureSettings: GestureSettings = GestureSettings(),
     val isStylusSideButtonEraser: Boolean = false,
     val strokeColor: Int = ExcalidrawPalette.strokeColors.first(),
     val fillColor: Int = ExcalidrawPalette.fillColors.first(),
@@ -54,7 +66,14 @@ data class SketchUiState(
     val pendingImageImport: PendingImageImport? = null,
     val updateState: UpdateUiState = UpdateUiState.Idle,
     val statusMessage: String? = null
-)
+) {
+    val effectiveDarkTheme: Boolean
+        get() = when (themePreference) {
+            ThemePreference.SYSTEM -> systemIsDark
+            ThemePreference.DARK -> true
+            ThemePreference.LIGHT -> false
+        }
+}
 
 class SketchViewModel : ViewModel() {
 
@@ -70,22 +89,87 @@ class SketchViewModel : ViewModel() {
     }
 
     var onDocumentAutoSaveRequested: ((SketchDocument) -> Unit)? = null
+    var onDocumentImmediateSaveRequested: ((SketchDocument) -> Unit)? = null
+    var onPreferencesChanged: ((ThemePreference, GestureSettings) -> Unit)? = null
 
-    fun loadDocument(doc: SketchDocument, message: String? = null) {
+    fun setProjectsList(list: List<ProjectSummary>) {
+        _uiState.update { it.copy(projects = list) }
+    }
+
+    fun applyInitialPreferences(themePref: ThemePreference, gestures: GestureSettings, systemIsDark: Boolean) {
+        val dark = when (themePref) {
+            ThemePreference.SYSTEM -> systemIsDark
+            ThemePreference.DARK -> true
+            ThemePreference.LIGHT -> false
+        }
+        _uiState.update { state ->
+            val syncedDoc = syncDocumentTheme(state.document, dark)
+            val syncedStroke = adjustDefaultStrokeColor(state.strokeColor, dark)
+            state.copy(
+                themePreference = themePref,
+                systemIsDark = systemIsDark,
+                gestureSettings = gestures,
+                document = syncedDoc,
+                strokeColor = syncedStroke
+            )
+        }
+    }
+
+    fun updateSystemDarkTheme(systemIsDark: Boolean) {
+        val state = _uiState.value
+        if (state.systemIsDark == systemIsDark) return
+        val nextDark = when (state.themePreference) {
+            ThemePreference.SYSTEM -> systemIsDark
+            ThemePreference.DARK -> true
+            ThemePreference.LIGHT -> false
+        }
+        _uiState.update { s ->
+            s.copy(
+                systemIsDark = systemIsDark,
+                document = syncDocumentTheme(s.document, nextDark),
+                strokeColor = adjustDefaultStrokeColor(s.strokeColor, nextDark)
+            )
+        }
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        val state = _uiState.value
+        val nextDark = when (pref) {
+            ThemePreference.SYSTEM -> state.systemIsDark
+            ThemePreference.DARK -> true
+            ThemePreference.LIGHT -> false
+        }
+        val nextDoc = syncDocumentTheme(state.document, nextDark)
+        _uiState.update { s ->
+            s.copy(
+                themePreference = pref,
+                document = nextDoc,
+                strokeColor = adjustDefaultStrokeColor(s.strokeColor, nextDark)
+            )
+        }
+        onPreferencesChanged?.invoke(pref, state.gestureSettings)
+        if (state.screenRoute == ScreenRoute.EDITOR) {
+            onDocumentAutoSaveRequested?.invoke(nextDoc)
+        }
+    }
+
+    fun updateGestureSettings(settings: GestureSettings) {
+        _uiState.update { it.copy(gestureSettings = settings) }
+        onPreferencesChanged?.invoke(_uiState.value.themePreference, settings)
+    }
+
+    // ==================== Navigation & Multi-Project ====================
+
+    fun openDocumentInEditor(doc: SketchDocument, message: String? = null) {
         undoStack.clear()
         redoStack.clear()
-        val normalized = normalizeDocument(doc)
-        val nextStrokeColor = if (normalized.isDarkTheme && _uiState.value.strokeColor == 0xFF1E1E1E.toInt()) {
-            0xFFF8F9FA.toInt()
-        } else if (!normalized.isDarkTheme && _uiState.value.strokeColor == 0xFFF8F9FA.toInt()) {
-            0xFF1E1E1E.toInt()
-        } else {
-            _uiState.value.strokeColor
-        }
-        _uiState.update {
-            it.copy(
+        val dark = _uiState.value.effectiveDarkTheme
+        val normalized = syncDocumentTheme(normalizeDocument(doc), dark)
+        _uiState.update { s ->
+            s.copy(
+                screenRoute = ScreenRoute.EDITOR,
                 document = normalized,
-                strokeColor = nextStrokeColor,
+                strokeColor = adjustDefaultStrokeColor(s.strokeColor, dark),
                 selectedElementId = null,
                 viewport = ViewportState(),
                 canUndo = false,
@@ -95,19 +179,92 @@ class SketchViewModel : ViewModel() {
         }
     }
 
-    fun newDocument() {
-        val current = _uiState.value.document
-        val fresh = SketchDocument(
-            title = "Untitled Sketch",
-            backgroundColor = if (current.isDarkTheme) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG,
-            isDarkTheme = current.isDarkTheme,
-            canvasMode = current.canvasMode,
-            canvasPattern = current.effectivePattern,
-            layers = listOf(Layer(id = newElementId(), name = "Layer 1", zIndex = 0, revision = nextRevision()))
-        ).let { it.copy(activeLayerId = it.layers.first().id) }
-        commitDocumentMutation(fresh)
-        _uiState.update { it.copy(selectedElementId = null, viewport = ViewportState(), statusMessage = "Đã tạo bản vẽ mới") }
+    fun createAndOpenProject(title: String, mode: CanvasMode) {
+        val dark = _uiState.value.effectiveDarkTheme
+        val doc = SketchDocument.createNew(
+            title = title.trim().ifEmpty { "Bản vẽ mới" },
+            canvasMode = mode,
+            isDarkTheme = dark
+        )
+        openDocumentInEditor(
+            doc,
+            if (mode == CanvasMode.PAGE) "Đã tạo dự án Page Mode (10 trang)" else "Đã tạo dự án Infinite Mode"
+        )
+        onDocumentImmediateSaveRequested?.invoke(doc)
     }
+
+    fun exitEditorToProjects() {
+        val doc = _uiState.value.document
+        onDocumentImmediateSaveRequested?.invoke(doc)
+        _uiState.update {
+            it.copy(
+                screenRoute = ScreenRoute.PROJECTS,
+                isImmersiveMode = false,
+                selectedElementId = null
+            )
+        }
+    }
+
+    fun renameCurrentDocument(newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        val nextDoc = _uiState.value.document.copy(title = trimmed, updatedAt = System.currentTimeMillis())
+        _uiState.update { it.copy(document = nextDoc) }
+        onDocumentImmediateSaveRequested?.invoke(nextDoc)
+    }
+
+    // ==================== Multi-Page Navigation (Page Mode) ====================
+
+    fun goToPage(index: Int) {
+        val doc = _uiState.value.document.ensureAtLeastPages(1)
+        val clamped = index.coerceIn(0, doc.pages.lastIndex)
+        if (clamped == doc.currentPageIndex) return
+        val targetPage = doc.pages[clamped]
+        val nextDoc = doc.copy(
+            currentPageIndex = clamped,
+            layers = targetPage.layers,
+            activeLayerId = targetPage.effectiveActiveLayerId
+        )
+        _uiState.update { it.copy(document = nextDoc, selectedElementId = null) }
+        onDocumentAutoSaveRequested?.invoke(nextDoc)
+    }
+
+    fun nextPage() {
+        val doc = _uiState.value.document
+        if (doc.currentPageIndex < doc.pageCount - 1) {
+            goToPage(doc.currentPageIndex + 1)
+        }
+    }
+
+    fun prevPage() {
+        val doc = _uiState.value.document
+        if (doc.currentPageIndex > 0) {
+            goToPage(doc.currentPageIndex - 1)
+        }
+    }
+
+    fun addPage() {
+        val doc = _uiState.value.document.ensureAtLeastPages(1)
+        val freshLayer = Layer(id = newElementId(), name = "Layer 1", zIndex = 0, revision = nextRevision())
+        val newPage = SketchPage(
+            id = newElementId(),
+            layers = listOf(freshLayer),
+            activeLayerId = freshLayer.id
+        )
+        val updatedPages = doc.pages + newPage
+        val newIndex = updatedPages.lastIndex
+        val nextDoc = doc.copy(
+            pages = updatedPages,
+            currentPageIndex = newIndex,
+            layers = newPage.layers,
+            activeLayerId = freshLayer.id,
+            updatedAt = System.currentTimeMillis()
+        )
+        commitDocumentMutation(nextDoc)
+        _uiState.update { it.copy(selectedElementId = null, statusMessage = "Đã thêm Trang ${newIndex + 1}") }
+    }
+
+    // ==================== Tools & Canvas Mode / Pattern ====================
 
     fun selectTool(tool: ToolType) {
         _uiState.update {
@@ -115,22 +272,6 @@ class SketchViewModel : ViewModel() {
                 activeTool = tool,
                 selectedElementId = if (tool == ToolType.SELECT) it.selectedElementId else null
             )
-        }
-    }
-
-    fun toggleInputMode() {
-        _uiState.update { state ->
-            val next = if (state.inputMode == InputMode.SPEN_PRIORITY) {
-                InputMode.TOUCH_AND_SPEN
-            } else {
-                InputMode.SPEN_PRIORITY
-            }
-            val msg = if (next == InputMode.SPEN_PRIORITY) {
-                "Chế độ S Pen: Bút để vẽ, ngón tay để pan/zoom"
-            } else {
-                "Chế độ Touch + S Pen: Ngón tay và bút đều vẽ được"
-            }
-            state.copy(inputMode = next, statusMessage = msg)
         }
     }
 
@@ -144,11 +285,14 @@ class SketchViewModel : ViewModel() {
         val current = _uiState.value.document
         if (current.canvasMode == mode) return
         val coercedPattern = current.canvasPattern.coerceFor(mode)
-        val nextDoc = current.copy(canvasMode = mode, canvasPattern = coercedPattern)
+        var nextDoc = current.copy(canvasMode = mode, canvasPattern = coercedPattern)
+        if (mode == CanvasMode.PAGE && nextDoc.pageCount < SketchDocument.DEFAULT_PAGE_MODE_COUNT) {
+            nextDoc = nextDoc.ensureAtLeastPages(SketchDocument.DEFAULT_PAGE_MODE_COUNT)
+        }
         val msg = if (mode == CanvasMode.PAGE) {
-            "Chế độ Page Mode (hỗ trợ Dotted, Lines, Square, Blank)"
+            "Page Mode (${nextDoc.pageCount} trang)"
         } else {
-            "Chế độ Infinite Mode"
+            "Infinite Mode"
         }
         _uiState.update { it.copy(document = nextDoc, statusMessage = msg) }
         onDocumentAutoSaveRequested?.invoke(nextDoc)
@@ -194,20 +338,6 @@ class SketchViewModel : ViewModel() {
         _uiState.update { it.copy(roughness = if (it.roughness == 0) 1 else 0) }
     }
 
-    fun toggleDarkCanvas() {
-        val current = _uiState.value.document
-        val nextDark = !current.isDarkTheme
-        val nextBg = if (nextDark) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG
-        val nextStroke = when {
-            nextDark && _uiState.value.strokeColor == 0xFF1E1E1E.toInt() -> 0xFFF8F9FA.toInt()
-            !nextDark && _uiState.value.strokeColor == 0xFFF8F9FA.toInt() -> 0xFF1E1E1E.toInt()
-            else -> _uiState.value.strokeColor
-        }
-        val nextDoc = current.copy(isDarkTheme = nextDark, backgroundColor = nextBg)
-        _uiState.update { it.copy(document = nextDoc, strokeColor = nextStroke) }
-        onDocumentAutoSaveRequested?.invoke(nextDoc)
-    }
-
     fun toggleImmersiveMode() {
         _uiState.update { it.copy(isImmersiveMode = !it.isImmersiveMode) }
     }
@@ -237,15 +367,12 @@ class SketchViewModel : ViewModel() {
 
         val updatedLayers = doc.layers.map { layer ->
             if (layer.id == active.id) {
-                layer.copy(
-                    elements = layer.elements + element,
-                    revision = nextRevision()
-                )
+                layer.copy(elements = layer.elements + element, revision = nextRevision())
             } else {
                 layer
             }
         }
-        commitDocumentMutation(doc.copy(layers = updatedLayers))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
     }
 
     fun eraseElements(ids: Set<String>) {
@@ -264,7 +391,7 @@ class SketchViewModel : ViewModel() {
                 layer
             }
         }
-        commitDocumentMutation(doc.copy(layers = updatedLayers))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
     }
 
     fun moveElementInActiveLayer(elementId: String, dx: Float, dy: Float) {
@@ -275,16 +402,14 @@ class SketchViewModel : ViewModel() {
         val updatedLayers = doc.layers.map { layer ->
             if (layer.id == active.id) {
                 layer.copy(
-                    elements = layer.elements.map { el ->
-                        if (el.id == elementId) el.translated(dx, dy) else el
-                    },
+                    elements = layer.elements.map { el -> if (el.id == elementId) el.translated(dx, dy) else el },
                     revision = nextRevision()
                 )
             } else {
                 layer
             }
         }
-        commitDocumentMutation(doc.copy(layers = updatedLayers))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
     }
 
     fun resizeElementInActiveLayer(elementId: String, newWidth: Float, newHeight: Float) {
@@ -300,10 +425,7 @@ class SketchViewModel : ViewModel() {
                             el
                         } else when (el) {
                             is SketchElement.Image -> el.resized(newWidth, newHeight)
-                            is SketchElement.Shape -> el.copy(
-                                width = max(24f, newWidth),
-                                height = max(24f, newHeight)
-                            )
+                            is SketchElement.Shape -> el.copy(width = max(24f, newWidth), height = max(24f, newHeight))
                             else -> el
                         }
                     },
@@ -313,7 +435,7 @@ class SketchViewModel : ViewModel() {
                 layer
             }
         }
-        commitDocumentMutation(doc.copy(layers = updatedLayers))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
     }
 
     // ==================== Image Insertion ====================
@@ -338,7 +460,6 @@ class SketchViewModel : ViewModel() {
         val doc = _uiState.value.document
         val clampedOpacity = layerOpacity.coerceIn(0.05f, 1f)
 
-        // Fit inserted image comfortably into the page or viewport while preserving aspect ratio
         val maxSpan = if (doc.canvasMode == CanvasMode.PAGE) {
             min(doc.pageWidth * 0.78f, 640f)
         } else {
@@ -379,18 +500,18 @@ class SketchViewModel : ViewModel() {
             val mutable = sorted.toMutableList()
             mutable.add(activeIdx + 1, newLayer)
             val reindexed = mutable.mapIndexed { i, l -> l.copy(zIndex = i) }
-            commitDocumentMutation(doc.copy(layers = reindexed, activeLayerId = newLayer.id))
+            commitDocumentMutation(doc.withUpdatedActivePage(newLayers = reindexed, newActiveLayerId = newLayer.id))
             _uiState.update {
                 it.copy(
                     activeTool = ToolType.SELECT,
                     selectedElementId = imageElement.id,
-                    statusMessage = "Đã chèn ảnh vào layer mới \"${newLayer.name}\" (Opacity ${(clampedOpacity * 100).toInt()}%)"
+                    statusMessage = "Đã chèn ảnh vào layer mới \"${newLayer.name}\""
                 )
             }
         } else {
             val active = doc.activeLayer
             if (active.isLocked) {
-                showMessage("Layer \"${active.name}\" đang bị khóa — hãy chọn tạo layer mới hoặc mở khóa")
+                showMessage("Layer \"${active.name}\" đang bị khóa — hãy chọn tạo layer mới")
                 return
             }
             val updatedLayers = doc.layers.map { layer ->
@@ -405,12 +526,12 @@ class SketchViewModel : ViewModel() {
                     layer
                 }
             }
-            commitDocumentMutation(doc.copy(layers = updatedLayers))
+            commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
             _uiState.update {
                 it.copy(
                     activeTool = ToolType.SELECT,
                     selectedElementId = imageElement.id,
-                    statusMessage = "Đã chèn ảnh vào \"${active.name}\" — kéo góc tròn để đổi kích thước"
+                    statusMessage = "Đã chèn ảnh vào \"${active.name}\""
                 )
             }
         }
@@ -451,9 +572,7 @@ class SketchViewModel : ViewModel() {
                                 height = measuredHeight,
                                 strokeColor = _uiState.value.strokeColor
                             )
-                        } else {
-                            el
-                        }
+                        } else el
                     },
                     revision = nextRevision()
                 )
@@ -470,7 +589,7 @@ class SketchViewModel : ViewModel() {
                 layer.copy(elements = layer.elements + newText, revision = nextRevision())
             }
         }
-        commitDocumentMutation(doc.copy(layers = updatedLayers))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
     }
 
     // ==================== Layer Management ====================
@@ -489,13 +608,13 @@ class SketchViewModel : ViewModel() {
         val mutable = sorted.toMutableList()
         mutable.add(activeIdx + 1, newLayer)
         val reindexed = mutable.mapIndexed { idx, l -> l.copy(zIndex = idx) }
-        commitDocumentMutation(doc.copy(layers = reindexed, activeLayerId = newLayer.id))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = reindexed, newActiveLayerId = newLayer.id))
     }
 
     fun selectLayer(layerId: String) {
         val doc = _uiState.value.document
         if (doc.layers.none { it.id == layerId }) return
-        val nextDoc = doc.copy(activeLayerId = layerId)
+        val nextDoc = doc.withUpdatedActivePage(newActiveLayerId = layerId)
         _uiState.update { it.copy(document = nextDoc, selectedElementId = null) }
         onDocumentAutoSaveRequested?.invoke(nextDoc)
     }
@@ -505,7 +624,7 @@ class SketchViewModel : ViewModel() {
         if (trimmed.isEmpty()) return
         val doc = _uiState.value.document
         val updated = doc.layers.map { if (it.id == layerId) it.copy(name = trimmed) else it }
-        commitDocumentMutation(doc.copy(layers = updated))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updated))
     }
 
     fun toggleLayerVisibility(layerId: String) {
@@ -513,7 +632,7 @@ class SketchViewModel : ViewModel() {
         val updated = doc.layers.map { layer ->
             if (layer.id == layerId) layer.copy(isVisible = !layer.isVisible) else layer
         }
-        commitDocumentMutation(doc.copy(layers = updated))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updated))
     }
 
     fun toggleLayerLock(layerId: String) {
@@ -521,7 +640,7 @@ class SketchViewModel : ViewModel() {
         val updated = doc.layers.map { layer ->
             if (layer.id == layerId) layer.copy(isLocked = !layer.isLocked) else layer
         }
-        commitDocumentMutation(doc.copy(layers = updated))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updated))
     }
 
     fun setLayerOpacity(layerId: String, opacity: Float, recordHistory: Boolean = false) {
@@ -530,7 +649,7 @@ class SketchViewModel : ViewModel() {
         val updated = doc.layers.map { layer ->
             if (layer.id == layerId) layer.copy(opacity = clamped) else layer
         }
-        val nextDoc = doc.copy(layers = updated)
+        val nextDoc = doc.withUpdatedActivePage(newLayers = updated)
         if (recordHistory) {
             commitDocumentMutation(nextDoc)
         } else {
@@ -564,7 +683,7 @@ class SketchViewModel : ViewModel() {
         val mutable = sorted.toMutableList()
         mutable.add(idx + 1, copy)
         val reindexed = mutable.mapIndexed { i, l -> l.copy(zIndex = i) }
-        commitDocumentMutation(doc.copy(layers = reindexed, activeLayerId = copy.id))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = reindexed, newActiveLayerId = copy.id))
     }
 
     fun mergeLayerDown(layerId: String) {
@@ -596,7 +715,7 @@ class SketchViewModel : ViewModel() {
         mutable[idx - 1] = mergedBottom
         mutable.removeAt(idx)
         val reindexed = mutable.mapIndexed { i, l -> l.copy(zIndex = i) }
-        commitDocumentMutation(doc.copy(layers = reindexed, activeLayerId = mergedBottom.id))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = reindexed, newActiveLayerId = mergedBottom.id))
     }
 
     fun deleteLayer(layerId: String) {
@@ -615,7 +734,7 @@ class SketchViewModel : ViewModel() {
         } else {
             doc.activeLayerId
         }
-        commitDocumentMutation(doc.copy(layers = remaining, activeLayerId = nextActiveId))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = remaining, newActiveLayerId = nextActiveId))
     }
 
     fun reorderLayersDisplayOrder(fromDisplayIndex: Int, toDisplayIndex: Int) {
@@ -629,7 +748,7 @@ class SketchViewModel : ViewModel() {
 
         val bottomToTop = topToBottom.asReversed()
             .mapIndexed { idx, layer -> layer.copy(zIndex = idx) }
-        commitDocumentMutation(doc.copy(layers = bottomToTop))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = bottomToTop))
     }
 
     fun clearActiveLayer() {
@@ -643,16 +762,14 @@ class SketchViewModel : ViewModel() {
         val updated = doc.layers.map {
             if (it.id == active.id) it.copy(elements = emptyList(), revision = nextRevision()) else it
         }
-        commitDocumentMutation(doc.copy(layers = updated))
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updated))
     }
 
-    // ==================== Update State ====================
+    // ==================== Update & Undo/Redo ====================
 
     fun setUpdateState(state: UpdateUiState) {
         _uiState.update { it.copy(updateState = state) }
     }
-
-    // ==================== Undo / Redo ====================
 
     fun undo() {
         if (undoStack.isEmpty()) return
@@ -719,16 +836,28 @@ class SketchViewModel : ViewModel() {
                 l.copy(zIndex = idx, revision = if (l.revision <= 0L) nextRevision() else l.revision)
             }
         }
-        val activeId = if (safeLayers.any { it.id == doc.activeLayerId }) {
-            doc.activeLayerId
-        } else {
-            safeLayers.last().id
-        }
-        return doc.copy(
+        val activeId = if (safeLayers.any { it.id == doc.activeLayerId }) doc.activeLayerId else safeLayers.last().id
+        val base = doc.copy(
             canvasPattern = doc.canvasPattern.coerceFor(doc.canvasMode),
             layers = safeLayers,
             activeLayerId = activeId
         )
+        return if (base.canvasMode == CanvasMode.PAGE) {
+            base.ensureAtLeastPages(SketchDocument.DEFAULT_PAGE_MODE_COUNT)
+        } else {
+            base.ensureAtLeastPages(1)
+        }
+    }
+
+    private fun syncDocumentTheme(doc: SketchDocument, dark: Boolean): SketchDocument {
+        val nextBg = if (dark) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG
+        return doc.copy(isDarkTheme = dark, backgroundColor = nextBg)
+    }
+
+    private fun adjustDefaultStrokeColor(strokeColor: Int, dark: Boolean): Int = when {
+        dark && strokeColor == 0xFF1E1E1E.toInt() -> 0xFFF8F9FA.toInt()
+        !dark && strokeColor == 0xFFF8F9FA.toInt() -> 0xFF1E1E1E.toInt()
+        else -> strokeColor
     }
 
     private fun nextRevision(): Long = revisionCounter++

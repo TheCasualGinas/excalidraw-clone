@@ -1,9 +1,14 @@
 package com.excalidraw.android
 
+import android.Manifest
+import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
@@ -11,9 +16,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -22,11 +31,18 @@ import com.excalidraw.android.io.AppUpdater
 import com.excalidraw.android.io.ProjectRepository
 import com.excalidraw.android.io.ReleaseUpdateInfo
 import com.excalidraw.android.io.UpdateUiState
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.SketchDocument
 import com.excalidraw.android.render.SketchRenderer
+import com.excalidraw.android.spen.ShizukuSPenManager
+import com.excalidraw.android.ui.AppUpdateDialog
 import com.excalidraw.android.ui.ExcalidrawAndroidTheme
 import com.excalidraw.android.ui.FileMenuActions
+import com.excalidraw.android.ui.ProjectsScreen
+import com.excalidraw.android.ui.SettingsBottomSheet
 import com.excalidraw.android.ui.SketchScreen
 import com.excalidraw.android.viewmodel.PendingImageImport
+import com.excalidraw.android.viewmodel.ScreenRoute
 import com.excalidraw.android.viewmodel.SketchViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +61,23 @@ class MainActivity : ComponentActivity() {
     private lateinit var exportRenderer: SketchRenderer
     private var autoSaveJob: Job? = null
 
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    private val roleNotesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        if (Build.VERSION.SDK_INT >= 34) {
+            val rm = getSystemService(RoleManager::class.java)
+            val held = rm?.isRoleHeld(RoleManager.ROLE_NOTES) == true
+            viewModel.showMessage(
+                if (held) "Đã đặt Excalidraw Sketch làm App Ghi chú mặc định!"
+                else "Chưa cấp quyền App Ghi chú mặc định"
+            )
+        }
+    }
+
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
@@ -61,7 +94,7 @@ class MainActivity : ComponentActivity() {
             val result = runCatching { repository.writeNativeProjectToUri(uri, doc) }
             withContext(Dispatchers.Main) {
                 viewModel.showMessage(
-                    if (result.isSuccess) "Đã lưu file dự án giữ nguyên toàn bộ Layer"
+                    if (result.isSuccess) "Đã lưu file dự án giữ nguyên Layer & Trang"
                     else "Lỗi lưu dự án: ${result.exceptionOrNull()?.localizedMessage}"
                 )
             }
@@ -126,103 +159,266 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
 
         repository = ProjectRepository(applicationContext)
         exportRenderer = SketchRenderer(applicationContext)
+        ShizukuSPenManager.init(applicationContext)
+
+        // Load saved theme preference (defaults to SYSTEM) & finger gesture settings
+        val initialSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        viewModel.applyInitialPreferences(
+            themePref = repository.loadThemePreference(),
+            gestures = repository.loadGestureSettings(),
+            systemIsDark = initialSystemDark
+        )
+
+        viewModel.onPreferencesChanged = { themePref, gestures ->
+            repository.saveThemePreference(themePref)
+            repository.saveGestureSettings(gestures)
+        }
 
         viewModel.onDocumentAutoSaveRequested = { doc ->
             autoSaveJob?.cancel()
             autoSaveJob = lifecycleScope.launch(Dispatchers.IO) {
-                delay(450L)
-                repository.saveAutoSave(doc)
+                delay(400L)
+                repository.saveProject(doc)
+                val updatedList = repository.listProjects()
+                withContext(Dispatchers.Main) {
+                    viewModel.setProjectsList(updatedList)
+                }
             }
         }
 
-        val incomingUri = intent?.data
-        if (incomingUri != null) {
-            importUri(incomingUri)
-        } else {
+        viewModel.onDocumentImmediateSaveRequested = { doc ->
+            autoSaveJob?.cancel()
             lifecycleScope.launch(Dispatchers.IO) {
-                val saved = repository.loadAutoSave()
-                if (saved != null) {
-                    withContext(Dispatchers.Main) {
-                        viewModel.loadDocument(saved)
-                    }
+                repository.saveProject(doc)
+                val updatedList = repository.listProjects()
+                withContext(Dispatchers.Main) {
+                    viewModel.setProjectsList(updatedList)
                 }
             }
         }
 
-        // Silent non-blocking background check for newer GitHub Releases (gracefully skipped if offline)
-        checkUpdates(silent = true)
+        // Load projects list & handle incoming launch intent
+        lifecycleScope.launch(Dispatchers.IO) {
+            val list = repository.listProjects()
+            withContext(Dispatchers.Main) {
+                viewModel.setProjectsList(list)
+                handleLaunchIntent(intent, list)
+            }
+        }
 
-        val fileActions = FileMenuActions(
-            onNewDocument = { viewModel.newDocument() },
-            onInsertImage = { pickImageLauncher.launch("image/*") },
-            onSaveProject = {
-                saveProjectLauncher.launch("${safeBaseName()}.excalidrawproj.json")
-            },
-            onOpenProject = {
-                openDocumentLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
-            },
-            onImportExcalidraw = {
-                openDocumentLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
-            },
-            onExportExcalidrawSave = {
-                saveExcalidrawLauncher.launch("${safeBaseName()}.excalidraw")
-            },
-            onExportExcalidrawShare = {
-                shareExport("application/json", "Chia sẻ file .excalidraw") {
-                    repository.createShareableExcalidrawUri(viewModel.uiState.value.document)
-                }
-            },
-            onExportPngSave = {
-                savePngLauncher.launch("${safeBaseName()}.png")
-            },
-            onExportPngShare = {
-                shareExport("image/png", "Chia sẻ ảnh PNG") {
-                    repository.createShareablePngUri(viewModel.uiState.value.document, exportRenderer)
-                }
-            },
-            onExportSvgSave = {
-                saveSvgLauncher.launch("${safeBaseName()}.svg")
-            },
-            onExportSvgShare = {
-                shareExport("image/svg+xml", "Chia sẻ file SVG") {
-                    repository.createShareableSvgUri(viewModel.uiState.value.document)
-                }
-            },
-            onCheckUpdates = { checkUpdates(silent = false) },
-            onDownloadUpdate = { info -> downloadAndInstallUpdate(info) },
-            onInstallUpdate = { apkPath -> triggerInstallApk(apkPath) },
-            onClearActiveLayer = { viewModel.clearActiveLayer() },
-            onResetZoom = { viewModel.resetViewport() }
-        )
+        // Silent background check for newer GitHub Releases
+        checkUpdates(silent = true)
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
+            val shizukuStatus by ShizukuSPenManager.status.collectAsState()
+            var showSettingsSheet by remember { mutableStateOf(false) }
 
-            LaunchedEffect(uiState.isImmersiveMode, uiState.document.isDarkTheme) {
+            val systemDark = isSystemInDarkTheme()
+            LaunchedEffect(systemDark) {
+                viewModel.updateSystemDarkTheme(systemDark)
+            }
+
+            LaunchedEffect(uiState.isImmersiveMode, uiState.effectiveDarkTheme, uiState.screenRoute) {
                 applySystemBars(
-                    immersive = uiState.isImmersiveMode,
-                    darkCanvas = uiState.document.isDarkTheme
+                    immersive = uiState.screenRoute == ScreenRoute.EDITOR && uiState.isImmersiveMode,
+                    darkTheme = uiState.effectiveDarkTheme
                 )
             }
 
-            ExcalidrawAndroidTheme(darkTheme = uiState.document.isDarkTheme) {
-                SketchScreen(
-                    viewModel = viewModel,
-                    fileActions = fileActions
+            val fileActions = remember {
+                FileMenuActions(
+                    onBackToProjects = { viewModel.exitEditorToProjects() },
+                    onOpenSettings = { showSettingsSheet = true },
+                    onInsertImage = { pickImageLauncher.launch("image/*") },
+                    onSaveProject = { saveProjectLauncher.launch("${safeBaseName()}.excalidrawproj.json") },
+                    onOpenProject = { openDocumentLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*")) },
+                    onExportExcalidrawSave = { saveExcalidrawLauncher.launch("${safeBaseName()}.excalidraw") },
+                    onExportExcalidrawShare = {
+                        shareExport("application/json", "Chia sẻ file .excalidraw") {
+                            repository.createShareableExcalidrawUri(viewModel.uiState.value.document)
+                        }
+                    },
+                    onExportPngSave = { savePngLauncher.launch("${safeBaseName()}.png") },
+                    onExportPngShare = {
+                        shareExport("image/png", "Chia sẻ ảnh PNG") {
+                            repository.createShareablePngUri(viewModel.uiState.value.document, exportRenderer)
+                        }
+                    },
+                    onExportSvgSave = { saveSvgLauncher.launch("${safeBaseName()}.svg") },
+                    onExportSvgShare = {
+                        shareExport("image/svg+xml", "Chia sẻ file SVG") {
+                            repository.createShareableSvgUri(viewModel.uiState.value.document)
+                        }
+                    },
+                    onCheckUpdates = { checkUpdates(silent = false) },
+                    onDownloadUpdate = { info -> downloadAndInstallUpdate(info) },
+                    onInstallUpdate = { apkPath -> triggerInstallApk(apkPath) },
+                    onClearActiveLayer = { viewModel.clearActiveLayer() },
+                    onResetZoom = { viewModel.resetViewport() }
+                )
+            }
+
+            ExcalidrawAndroidTheme(darkTheme = uiState.effectiveDarkTheme) {
+                when (uiState.screenRoute) {
+                    ScreenRoute.PROJECTS -> {
+                        ProjectsScreen(
+                            projects = uiState.projects,
+                            updateState = uiState.updateState,
+                            onOpenProject = { projId -> openSavedProject(projId) },
+                            onCreateProject = { title, mode -> viewModel.createAndOpenProject(title, mode) },
+                            onRenameProject = { projId, newTitle -> renameSavedProject(projId, newTitle) },
+                            onDeleteProject = { projId -> deleteSavedProject(projId) },
+                            onImportExternalFile = {
+                                openDocumentLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                            },
+                            onOpenSettings = { showSettingsSheet = true },
+                            onCheckUpdates = { checkUpdates(silent = false) }
+                        )
+                    }
+
+                    ScreenRoute.EDITOR -> {
+                        SketchScreen(
+                            viewModel = viewModel,
+                            fileActions = fileActions
+                        )
+                    }
+                }
+
+                if (showSettingsSheet) {
+                    SettingsBottomSheet(
+                        themePreference = uiState.themePreference,
+                        gestureSettings = uiState.gestureSettings,
+                        shizukuStatus = shizukuStatus,
+                        onDismiss = { showSettingsSheet = false },
+                        onSelectTheme = { viewModel.setThemePreference(it) },
+                        onUpdateGestures = { viewModel.updateGestureSettings(it) },
+                        onToggleShizukuAutoLaunch = { enable ->
+                            if (enable && Build.VERSION.SDK_INT >= 33 &&
+                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            ShizukuSPenManager.setEnabled(this@MainActivity, enable)
+                        },
+                        onRequestShizukuPermission = { ShizukuSPenManager.requestPermission() },
+                        onToggleShizukuWake = { ShizukuSPenManager.setWakeScreen(this@MainActivity, it) },
+                        onToggleShizukuInvert = { ShizukuSPenManager.setInvertPolarity(this@MainActivity, it) },
+                        onRequestNotesRole = { requestNotesRole() }
+                    )
+                }
+
+                AppUpdateDialog(
+                    updateState = uiState.updateState,
+                    onDismiss = { viewModel.setUpdateState(UpdateUiState.Idle) },
+                    onDownload = { info -> downloadAndInstallUpdate(info) },
+                    onInstall = { path -> triggerInstallApk(path) }
                 )
             }
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        val doc = viewModel.uiState.value.document
-        lifecycleScope.launch(Dispatchers.IO) {
-            repository.saveAutoSave(doc)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent, viewModel.uiState.value.projects)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ShizukuSPenManager.refresh()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) {
+            val doc = viewModel.uiState.value.document
+            lifecycleScope.launch(Dispatchers.IO) {
+                repository.saveProject(doc)
+            }
         }
+    }
+
+    private fun handleLaunchIntent(intent: Intent?, existingProjects: List<com.excalidraw.android.model.ProjectSummary>) {
+        if (intent == null) return
+        val incomingUri = intent.data
+        if (incomingUri != null) {
+            importUri(incomingUri)
+            return
+        }
+
+        // Instant jump into canvas when triggered by S Pen detach (Shizuku) or Lockscreen Note shortcut (ROLE_NOTES)
+        val isQuickSketchLaunch = intent.action == Intent.ACTION_CREATE_NOTE ||
+            intent.getBooleanExtra("spen_auto_launch", false)
+        if (isQuickSketchLaunch) {
+            if (viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) return
+            val lastId = repository.getLastOpenedProjectId() ?: existingProjects.firstOrNull()?.id
+            if (lastId != null) {
+                openSavedProject(lastId)
+            } else {
+                viewModel.createAndOpenProject("Ghi chú nhanh", CanvasMode.PAGE)
+            }
+        }
+    }
+
+    private fun openSavedProject(projectId: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val doc = repository.loadProject(projectId)
+            withContext(Dispatchers.Main) {
+                if (doc != null) {
+                    viewModel.openDocumentInEditor(doc)
+                } else {
+                    viewModel.showMessage("Không tìm thấy file dự án")
+                }
+            }
+        }
+    }
+
+    private fun renameSavedProject(projectId: String, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val doc = repository.loadProject(projectId) ?: return@launch
+            repository.saveProject(doc.copy(title = trimmed))
+            val updated = repository.listProjects()
+            withContext(Dispatchers.Main) {
+                viewModel.setProjectsList(updated)
+                if (viewModel.uiState.value.document.id == projectId) {
+                    viewModel.renameCurrentDocument(trimmed)
+                }
+            }
+        }
+    }
+
+    private fun deleteSavedProject(projectId: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            repository.deleteProject(projectId)
+            val updated = repository.listProjects()
+            withContext(Dispatchers.Main) {
+                viewModel.setProjectsList(updated)
+            }
+        }
+    }
+
+    private fun requestNotesRole() {
+        if (Build.VERSION.SDK_INT < 34) {
+            viewModel.showMessage("App Ghi chú mặc định cần Android 14+")
+            return
+        }
+        val rm = getSystemService(RoleManager::class.java)
+        if (rm == null || !rm.isRoleAvailable(RoleManager.ROLE_NOTES)) {
+            viewModel.showMessage("Hãy bật 'Force enable Notes role' trong Tùy chọn nhà phát triển trước")
+            return
+        }
+        roleNotesLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_NOTES))
     }
 
     private fun loadImageFromUri(uri: Uri) {
@@ -346,7 +542,12 @@ class MainActivity : ComponentActivity() {
             val result = runCatching { repository.readDocumentFromUri(uri) }
             withContext(Dispatchers.Main) {
                 result.onSuccess { doc ->
-                    viewModel.loadDocument(doc, "Đã mở bản vẽ (${doc.layers.size} layer)")
+                    viewModel.openDocumentInEditor(doc, "Đã mở bản vẽ (${doc.layers.size} layer)")
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        repository.saveProject(doc)
+                        val list = repository.listProjects()
+                        withContext(Dispatchers.Main) { viewModel.setProjectsList(list) }
+                    }
                 }.onFailure { err ->
                     viewModel.showMessage("Không thể mở file: ${err.localizedMessage}")
                 }
@@ -372,10 +573,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applySystemBars(immersive: Boolean, darkCanvas: Boolean) {
+    private fun applySystemBars(immersive: Boolean, darkTheme: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = !darkCanvas
-        controller.isAppearanceLightNavigationBars = !darkCanvas
+        controller.isAppearanceLightStatusBars = !darkTheme
+        controller.isAppearanceLightNavigationBars = !darkTheme
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (immersive) {

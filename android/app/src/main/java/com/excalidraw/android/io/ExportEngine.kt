@@ -284,6 +284,19 @@ object ExportEngine {
                         )
                     }
 
+                    ShapeKind.TRIANGLE -> {
+                        val cx = norm.x + norm.width * 0.5f
+                        val r = norm.x + norm.width
+                        val b = norm.y + norm.height
+                        sb.append(
+                            String.format(
+                                Locale.US,
+                                "    <polygon points=\"%.2f,%.2f %.2f,%.2f %.2f,%.2f\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%.2f\"%s opacity=\"%.3f\" />\n",
+                                cx, norm.y, r, b, norm.x, b, fillAttr, strokeHex, norm.strokeWidth, dashAttr, opacity
+                            )
+                        )
+                    }
+
                     ShapeKind.DIAMOND -> {
                         val cx = norm.x + norm.width * 0.5f
                         val cy = norm.y + norm.height * 0.5f

@@ -20,3 +20,4 @@
 -keepclasseswithmembers class com.excalidraw.android.io.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep class com.excalidraw.android.spen.** { *; }

@@ -13,7 +13,7 @@ enum class ToolType {
     ERASER,
     RECTANGLE,
     ELLIPSE,
-    DIAMOND,
+    TRIANGLE,
     ARROW,
     LINE,
     TEXT,
@@ -24,6 +24,7 @@ enum class ToolType {
 enum class ShapeKind {
     RECTANGLE,
     ELLIPSE,
+    TRIANGLE,
     DIAMOND
 }
 
@@ -65,11 +66,45 @@ enum class CanvasPattern {
     }
 }
 
-enum class InputMode {
-    /** S Pen draws; finger pans & pinches to zoom (palm-safe default). */
-    SPEN_PRIORITY,
-    /** Both S Pen and single finger draw; two fingers pan & zoom. */
-    TOUCH_AND_SPEN
+enum class ThemePreference {
+    SYSTEM,
+    LIGHT,
+    DARK
+}
+
+enum class FingerGestureAction(val label: String) {
+    PAN("Kéo trang (Pan)"),
+    DRAW("Vẽ bằng ngón tay"),
+    ERASER("Tẩy (Eraser)"),
+    UNDO("Hoàn tác (Undo)"),
+    REDO("Làm lại (Redo)"),
+    TOGGLE_LAYERS("Mở/đóng Layers"),
+    TOGGLE_FULLSCREEN("Toàn màn hình"),
+    NONE("Tắt (Bỏ qua)")
+}
+
+data class GestureSettings(
+    /** When true (default), S Pen always draws and finger gestures follow the customizable rules below. */
+    val stylusPriority: Boolean = true,
+    val oneFingerDrag: FingerGestureAction = FingerGestureAction.PAN,
+    val twoFingerTap: FingerGestureAction = FingerGestureAction.UNDO,
+    val threeFingerTap: FingerGestureAction = FingerGestureAction.REDO
+) {
+    companion object {
+        val oneFingerDragOptions = listOf(
+            FingerGestureAction.PAN,
+            FingerGestureAction.DRAW,
+            FingerGestureAction.ERASER,
+            FingerGestureAction.NONE
+        )
+        val multiTapOptions = listOf(
+            FingerGestureAction.UNDO,
+            FingerGestureAction.REDO,
+            FingerGestureAction.TOGGLE_LAYERS,
+            FingerGestureAction.TOGGLE_FULLSCREEN,
+            FingerGestureAction.NONE
+        )
+    }
 }
 
 @Serializable
@@ -133,7 +168,6 @@ sealed class SketchElement {
         override val y: Float,
         override val width: Float,
         override val height: Float,
-        /** Points stored relative to (x, y) to mirror Excalidraw's coordinate model. */
         val points: List<SketchPoint>,
         override val strokeColor: Int,
         override val strokeWidth: Float,
@@ -259,7 +293,6 @@ sealed class SketchElement {
         override val y: Float,
         override val width: Float,
         override val height: Float,
-        /** Points stored relative to (x, y). First point is typically (0, 0). */
         val points: List<SketchPoint>,
         override val strokeColor: Int,
         override val strokeWidth: Float = 4f,
@@ -351,7 +384,6 @@ sealed class SketchElement {
         override val y: Float,
         override val width: Float,
         override val height: Float,
-        /** Base64-encoded JPEG/PNG payload stored offline inside the document. */
         val imageDataBase64: String,
         val mimeType: String = "image/jpeg",
         override val strokeColor: Int = 0x00000000,
@@ -383,9 +415,30 @@ data class Layer(
 )
 
 @Serializable
+data class SketchPage(
+    val id: String = newElementId(),
+    val layers: List<Layer> = listOf(Layer(id = newElementId(), name = "Layer 1", zIndex = 0)),
+    val activeLayerId: String = ""
+) {
+    val effectiveActiveLayerId: String
+        get() = if (layers.any { it.id == activeLayerId }) activeLayerId else layers.lastOrNull()?.id.orEmpty()
+}
+
+@Serializable
+data class ProjectSummary(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val canvasMode: CanvasMode = CanvasMode.INFINITE,
+    val pageCount: Int = 1,
+    val elementCount: Int = 0
+)
+
+@Serializable
 data class SketchDocument(
     val id: String = newElementId(),
     val title: String = "Untitled Sketch",
+    val updatedAt: Long = System.currentTimeMillis(),
     val backgroundColor: Int = ExcalidrawPalette.LIGHT_BG,
     val isDarkTheme: Boolean = false,
     val canvasMode: CanvasMode = CanvasMode.INFINITE,
@@ -395,7 +448,9 @@ data class SketchDocument(
     val layers: List<Layer> = listOf(
         Layer(id = "layer-1", name = "Layer 1", zIndex = 0)
     ),
-    val activeLayerId: String = "layer-1"
+    val activeLayerId: String = "layer-1",
+    val pages: List<SketchPage> = emptyList(),
+    val currentPageIndex: Int = 0
 ) {
     val sortedLayers: List<Layer>
         get() = layers.sortedBy { it.zIndex }
@@ -406,10 +461,74 @@ data class SketchDocument(
     val effectivePattern: CanvasPattern
         get() = canvasPattern.coerceFor(canvasMode)
 
+    val pageCount: Int
+        get() = if (pages.isNotEmpty()) pages.size else 1
+
+    val totalElementCount: Int
+        get() = if (pages.isNotEmpty()) {
+            pages.sumOf { p -> p.layers.sumOf { it.elements.size } }
+        } else {
+            layers.sumOf { it.elements.size }
+        }
+
     /**
-     * Flattens visible layers in exact ascending zIndex order (bottom to top),
-     * multiplying each element's opacity with its parent layer's opacity.
+     * Synchronizes top-level [layers]/[activeLayerId] with the active entry in [pages].
      */
+    fun withUpdatedActivePage(
+        newLayers: List<Layer> = this.layers,
+        newActiveLayerId: String = this.activeLayerId
+    ): SketchDocument {
+        val now = System.currentTimeMillis()
+        if (pages.isEmpty()) {
+            return copy(layers = newLayers, activeLayerId = newActiveLayerId, updatedAt = now)
+        }
+        val idx = currentPageIndex.coerceIn(0, pages.lastIndex)
+        val updatedPages = pages.toMutableList()
+        updatedPages[idx] = updatedPages[idx].copy(layers = newLayers, activeLayerId = newActiveLayerId)
+        return copy(
+            layers = newLayers,
+            activeLayerId = newActiveLayerId,
+            pages = updatedPages,
+            currentPageIndex = idx,
+            updatedAt = now
+        )
+    }
+
+    /**
+     * Ensures [pages] has at least [minPages] pages, keeping existing [layers] on page 0.
+     */
+    fun ensureAtLeastPages(minPages: Int): SketchDocument {
+        val basePages = if (pages.isEmpty()) {
+            mutableListOf(
+                SketchPage(
+                    id = newElementId(),
+                    layers = layers,
+                    activeLayerId = activeLayerId
+                )
+            )
+        } else {
+            pages.toMutableList()
+        }
+        while (basePages.size < minPages) {
+            val freshLayer = Layer(id = newElementId(), name = "Layer 1", zIndex = 0)
+            basePages.add(
+                SketchPage(
+                    id = newElementId(),
+                    layers = listOf(freshLayer),
+                    activeLayerId = freshLayer.id
+                )
+            )
+        }
+        val safeIdx = currentPageIndex.coerceIn(0, basePages.lastIndex)
+        val activePage = basePages[safeIdx]
+        return copy(
+            pages = basePages,
+            currentPageIndex = safeIdx,
+            layers = activePage.layers,
+            activeLayerId = activePage.effectiveActiveLayerId
+        )
+    }
+
     fun flattenVisibleElements(): List<Pair<Layer, SketchElement>> {
         val result = mutableListOf<Pair<Layer, SketchElement>>()
         for (layer in sortedLayers) {
@@ -421,10 +540,43 @@ data class SketchDocument(
         return result
     }
 
+    fun toSummary(): ProjectSummary = ProjectSummary(
+        id = id,
+        title = title,
+        updatedAt = updatedAt,
+        canvasMode = canvasMode,
+        pageCount = pageCount,
+        elementCount = totalElementCount
+    )
+
     companion object {
-        // Portrait A4 proportion (1 : sqrt(2)), crisp on 412dp phones & tablets
         const val DEFAULT_PAGE_WIDTH = 824f
         const val DEFAULT_PAGE_HEIGHT = 1166f
+        const val DEFAULT_PAGE_MODE_COUNT = 10
+
+        fun createNew(
+            title: String,
+            canvasMode: CanvasMode,
+            isDarkTheme: Boolean
+        ): SketchDocument {
+            val firstLayer = Layer(id = newElementId(), name = "Layer 1", zIndex = 0)
+            val base = SketchDocument(
+                id = newElementId(),
+                title = title,
+                updatedAt = System.currentTimeMillis(),
+                backgroundColor = if (isDarkTheme) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG,
+                isDarkTheme = isDarkTheme,
+                canvasMode = canvasMode,
+                canvasPattern = CanvasPattern.DOTTED,
+                layers = listOf(firstLayer),
+                activeLayerId = firstLayer.id
+            )
+            return if (canvasMode == CanvasMode.PAGE) {
+                base.ensureAtLeastPages(DEFAULT_PAGE_MODE_COUNT)
+            } else {
+                base.ensureAtLeastPages(1)
+            }
+        }
     }
 }
 
@@ -452,24 +604,24 @@ object ExcalidrawPalette {
     const val ACCENT_INDIGO: Int = 0xFF6965DB.toInt()
 
     val strokeColors: List<Int> = listOf(
-        0xFF1E1E1E.toInt(), // Charcoal
-        0xFFE03131.toInt(), // Red
-        0xFF2F9E44.toInt(), // Green
-        0xFF1971C2.toInt(), // Blue
-        0xFFF08C00.toInt(), // Orange
-        0xFF6741D9.toInt(), // Purple
-        0xFF0C8599.toInt(), // Teal
-        0xFFF8F9FA.toInt()  // Chalk White (for dark mode)
+        0xFF1E1E1E.toInt(),
+        0xFFE03131.toInt(),
+        0xFF2F9E44.toInt(),
+        0xFF1971C2.toInt(),
+        0xFFF08C00.toInt(),
+        0xFF6741D9.toInt(),
+        0xFF0C8599.toInt(),
+        0xFFF8F9FA.toInt()
     )
 
     val fillColors: List<Int> = listOf(
-        0x00000000,          // Transparent
-        0xFFFFC9C9.toInt(),  // Soft Red
-        0xFFB2F2BB.toInt(),  // Soft Green
-        0xFFA5D8FF.toInt(),  // Soft Blue
-        0xFFFFEC99.toInt(),  // Soft Yellow
-        0xFFD0BFFF.toInt(),  // Soft Purple
-        0xFFE9ECEF.toInt()   // Soft Gray
+        0x00000000,
+        0xFFFFC9C9.toInt(),
+        0xFFB2F2BB.toInt(),
+        0xFFA5D8FF.toInt(),
+        0xFFFFEC99.toInt(),
+        0xFFD0BFFF.toInt(),
+        0xFFE9ECEF.toInt()
     )
 
     val strokeWidths: List<Float> = listOf(2f, 4f, 7f, 12f)

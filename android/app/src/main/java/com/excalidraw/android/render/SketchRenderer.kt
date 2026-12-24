@@ -561,6 +561,12 @@ class SketchRenderer(context: Context? = null) {
                         drawRoughSegment(canvas, l, b, l, t, jitter * passScale, rng)
                     }
 
+                    ShapeKind.TRIANGLE -> {
+                        drawRoughSegment(canvas, cx, t, r, b, jitter * passScale, rng)
+                        drawRoughSegment(canvas, r, b, l, b, jitter * passScale, rng)
+                        drawRoughSegment(canvas, l, b, cx, t, jitter * passScale, rng)
+                    }
+
                     ShapeKind.DIAMOND -> {
                         drawRoughSegment(canvas, cx, t, r, cy, jitter * passScale, rng)
                         drawRoughSegment(canvas, r, cy, cx, b, jitter * passScale, rng)
@@ -679,6 +685,13 @@ class SketchRenderer(context: Context? = null) {
             ShapeKind.ELLIPSE -> {
                 reusableRect.set(l, t, r, b)
                 path.addOval(reusableRect, Path.Direction.CW)
+            }
+
+            ShapeKind.TRIANGLE -> {
+                path.moveTo(cx, t)
+                path.lineTo(r, b)
+                path.lineTo(l, b)
+                path.close()
             }
 
             ShapeKind.DIAMOND -> {
