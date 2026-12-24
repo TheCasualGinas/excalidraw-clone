@@ -36,41 +36,57 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          LAB_VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' spenlab/build.gradle.kts)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "lab_tag=v$LAB_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Run unit tests & build Release APK (R8 minified)
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+      - name: Run unit tests & build Release APKs (Excalidraw + S Pen Lab)
+        run: ./gradlew :app:testDebugUnitTest :spenlab:testDebugUnitTest :app:assembleRelease :spenlab:assembleRelease --no-daemon
 
-      - name: Stage APK with versioned filename
-        run: cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/excalidraw-clone-${{ steps.ver.outputs.tag }}.apk"
+      - name: Stage versioned APKs
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/excalidraw-clone-${{ steps.ver.outputs.tag }}.apk"
+          cp spenlab/build/outputs/apk/release/spenlab-release.apk "spenlab/build/outputs/apk/release/spen-launch-lab-${{ steps.ver.outputs.lab_tag }}.apk"
 
-      - name: Upload Release APK artifact
+      - name: Upload Release APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: excalidraw-clone-${{ steps.ver.outputs.tag }}-apk
-          path: android/app/build/outputs/apk/release/excalidraw-clone-${{ steps.ver.outputs.tag }}.apk
+          name: excalidraw-clone-${{ steps.ver.outputs.tag }}-apks
+          path: |
+            android/app/build/outputs/apk/release/excalidraw-clone-${{ steps.ver.outputs.tag }}.apk
+            android/spenlab/build/outputs/apk/release/spen-launch-lab-${{ steps.ver.outputs.lab_tag }}.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (latest)
+      - name: Publish APKs to GitHub Release (latest)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
-          APK="app/build/outputs/apk/release/excalidraw-clone-${TAG}.apk"
+          LAB_TAG="${{ steps.ver.outputs.lab_tag }}"
+          APP_APK="app/build/outputs/apk/release/excalidraw-clone-${TAG}.apk"
+          LAB_APK="spenlab/build/outputs/apk/release/spen-launch-lab-${LAB_TAG}.apk"
+
+          cat <<EOF > /tmp/release-notes.md
+          ### Excalidraw Clone Android ${TAG}
+          - **Auto Update ngay trong app**: tự kiểm tra bản mới từ GitHub Releases, tải về và cài đè trực tiếp.
+          - **Chèn ảnh vào Layer hoặc tạo Layer mới**: hỗ trợ chỉnh độ mờ (opacity) và kéo góc tròn để phóng to/thu nhỏ giữ tỉ lệ.
+          - **Page Mode & Infinite Mode**:
+            - **Page Mode**: hỗ trợ \`Dotted\`, \`Lines\`, \`Square\`, \`Blank\`.
+            - **Infinite Mode**: hỗ trợ \`Dotted\`, \`Square\`, \`Blank\` (đã bỏ \`Lines\`).
+
+          ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
+          - File \`spen-launch-lab-${LAB_TAG}.apk\` dùng để test cả 4 cơ chế tự mở app khi rút S Pen trên máy Samsung thực tế và xuất báo cáo log.
+          EOF
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
-            gh release edit "$TAG" --latest
+            gh release upload "$TAG" "$APP_APK" "$LAB_APK" --clobber
+            gh release edit "$TAG" --latest --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" "$APK" \
+            gh release create "$TAG" "$APP_APK" "$LAB_APK" \
               --latest \
               --target "${{ github.ref_name }}" \
               --title "Excalidraw Clone Android ${TAG}" \
-              --notes "### Có gì mới trong ${TAG}
-- **Auto Update ngay trong app**: tự kiểm tra bản mới từ GitHub Releases, tải về và cài đè trực tiếp không cần tải thủ công.
-- **Chèn ảnh vào Layer hoặc tạo Layer mới**: hỗ trợ chọn ảnh từ máy, chỉnh độ mờ (opacity) linh hoạt và kéo góc tròn để phóng to/thu nhỏ giữ đúng tỉ lệ.
-- **Chế độ trang (Page Mode) & Vô hạn (Infinite Mode)**:
-  - **Page Mode**: hỗ trợ đầy đủ 4 pattern \`Dotted\`, \`Lines\`, \`Square\`, \`Blank\`.
-  - **Infinite Mode**: hỗ trợ \`Dotted\`, \`Square\`, \`Blank\` (đã bỏ \`Lines\`)."
+              --notes-file /tmp/release-notes.md
           fi

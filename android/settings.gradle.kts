@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "ExcalidrawAndroid"
 include(":app")
+include(":spenlab")

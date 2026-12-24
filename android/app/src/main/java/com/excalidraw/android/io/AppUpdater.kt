@@ -99,12 +99,16 @@ object AppUpdater {
 
             val notes = root["body"]?.jsonPrimitive?.content.orEmpty()
             val assets = root["assets"]?.jsonArray ?: return null
-            val apkAsset = assets
+            val apkAssets = assets
                 .mapNotNull { it.jsonObject }
-                .firstOrNull { asset ->
+                .filter { asset ->
                     val name = asset["name"]?.jsonPrimitive?.content.orEmpty()
                     name.endsWith(".apk", ignoreCase = true)
-                } ?: return null
+                }
+            val apkAsset = apkAssets.firstOrNull { asset ->
+                val name = asset["name"]?.jsonPrimitive?.content.orEmpty()
+                name.startsWith("excalidraw-clone", ignoreCase = true)
+            } ?: apkAssets.firstOrNull() ?: return null
 
             val downloadUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.content ?: return null
             val fileName = apkAsset["name"]?.jsonPrimitive?.content ?: "update.apk"
