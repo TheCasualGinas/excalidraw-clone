@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.excalidraw.android.io.HandwritingModelState
 import com.excalidraw.android.model.FingerGestureAction
 import com.excalidraw.android.model.GestureSettings
 import com.excalidraw.android.model.ThemePreference
@@ -38,11 +37,9 @@ fun SettingsBottomSheet(
     themePreference: ThemePreference,
     gestureSettings: GestureSettings,
     shizukuStatus: ShizukuSPenStatus,
-    handwritingModelState: HandwritingModelState = HandwritingModelState.NotDownloaded,
     onDismiss: () -> Unit,
     onSelectTheme: (ThemePreference) -> Unit,
     onUpdateGestures: (GestureSettings) -> Unit,
-    onDownloadHandwritingModel: () -> Unit = {},
     onToggleShizukuAutoLaunch: (Boolean) -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onToggleShizukuWake: (Boolean) -> Unit,
@@ -90,8 +87,8 @@ fun SettingsBottomSheet(
 
             HorizontalDivider()
 
-            // 2. Smart Drawing: Procreate QuickShape, Scratch-to-Erase & Vietnamese/English Handwriting -> Script Text
-            Text("Vẽ thông minh & Chữ viết tay (Offline)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            // 2. Smart Drawing: Procreate QuickShape
+            Text("Tự sửa hình (QuickShape)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
 
             SettingSwitchRow(
                 title = "Tự sửa hình kiểu Procreate (QuickShape)",
@@ -99,44 +96,6 @@ fun SettingsBottomSheet(
                 checked = gestureSettings.quickShapeEnabled,
                 onCheckedChange = { onUpdateGestures(gestureSettings.copy(quickShapeEnabled = it)) }
             )
-
-            SettingSwitchRow(
-                title = "Gạch xóa nhanh (Scratch-to-Erase)",
-                subtitle = "Gạch nguệch ngoạc qua lại đè lên chữ hoặc nét vẽ bằng bút để xóa sạch vùng đó ngay lập tức",
-                checked = gestureSettings.scratchToEraseEnabled,
-                onCheckedChange = { onUpdateGestures(gestureSettings.copy(scratchToEraseEnabled = it)) }
-            )
-
-            SettingSwitchRow(
-                title = "Tự chuyển chữ viết tay Việt + Anh → Text Script",
-                subtitle = "Tự nhận diện & căn thẳng hàng sau khi ngừng viết ~1s (chạy ngầm không hiện popup, Undo để hoàn tác)",
-                checked = gestureSettings.autoConvertHandwriting,
-                onCheckedChange = { onUpdateGestures(gestureSettings.copy(autoConvertHandwriting = it)) }
-            )
-
-            if (gestureSettings.autoConvertHandwriting) {
-                val modelLabel = when (handwritingModelState) {
-                    HandwritingModelState.Ready -> "Gói nhận diện Việt + Anh (Offline): Đã sẵn sàng ✓"
-                    HandwritingModelState.Downloading -> "Đang tải gói nhận diện Việt + Anh (~20 MB)..."
-                    HandwritingModelState.NotDownloaded -> "Chưa tải gói offline (~20 MB — tự tải 1 lần khi dùng)"
-                    is HandwritingModelState.Error -> "Lỗi tải gói: ${handwritingModelState.message}"
-                }
-                Text(
-                    text = modelLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (handwritingModelState !is HandwritingModelState.Ready &&
-                    handwritingModelState !is HandwritingModelState.Downloading
-                ) {
-                    FilledTonalButton(
-                        onClick = onDownloadHandwritingModel,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Tải trước gói chữ Việt + Anh (Offline)")
-                    }
-                }
-            }
 
             HorizontalDivider()
 

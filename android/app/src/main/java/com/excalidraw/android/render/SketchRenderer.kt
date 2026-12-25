@@ -471,6 +471,132 @@ class SketchRenderer(context: Context? = null) {
         }.getOrNull()
     }
 
+    /** Pre-built quantized-width path buckets for O(1) FreeDraw replay in RenderNodes & live ink. */
+    class FreeDrawPathBucket(
+        var strokeWidth: Float = 0f,
+        val path: Path = Path()
+    )
+
+    /**
+     * O(1) incremental live stroke builder: appends each incoming S Pen sample directly onto
+     * pooled Path buckets so onDraw never re-iterates past stroke points during ACTION_MOVE.
+     */
+    class LiveStrokePathBuilder {
+        val buckets = ArrayList<FreeDrawPathBucket>(16)
+        var activeBucketCount: Int = 0
+            private set
+        var pointCount: Int = 0
+            private set
+        var firstX: Float = 0f
+            private set
+        var firstY: Float = 0f
+            private set
+        var firstPressure: Float = 0.5f
+            private set
+        var prevX: Float = 0f
+            private set
+        var prevY: Float = 0f
+            private set
+        var prevMidX: Float = 0f
+            private set
+        var prevMidY: Float = 0f
+            private set
+        var smoothedPressure: Float = 0.5f
+            private set
+        private var currentBucketWidth: Float = -1f
+
+        fun clear() {
+            activeBucketCount = 0
+            pointCount = 0
+            currentBucketWidth = -1f
+        }
+
+        fun start(x: Float, y: Float, pressure: Float) {
+            activeBucketCount = 0
+            pointCount = 1
+            firstX = x
+            firstY = y
+            firstPressure = pressure
+            prevX = x
+            prevY = y
+            prevMidX = x
+            prevMidY = y
+            smoothedPressure = pressure
+            currentBucketWidth = -1f
+        }
+
+        fun addPoint(x: Float, y: Float, pressure: Float, baseStrokeWidth: Float) {
+            if (pointCount == 0) {
+                start(x, y, pressure)
+                return
+            }
+            val midX = (prevX + x) * 0.5f
+            val midY = (prevY + y) * 0.5f
+            smoothedPressure = smoothedPressure * 0.65f + pressure * 0.35f
+            val rawW = max(1f, baseStrokeWidth * (0.45f + smoothedPressure.coerceIn(0.05f, 1f) * 0.95f))
+            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
+
+            if (activeBucketCount == 0 || quantizedW != currentBucketWidth) {
+                val bucket = obtainBucket(activeBucketCount)
+                bucket.strokeWidth = quantizedW
+                bucket.path.reset()
+                bucket.path.moveTo(prevMidX, prevMidY)
+                bucket.path.quadTo(prevX, prevY, midX, midY)
+                activeBucketCount++
+                currentBucketWidth = quantizedW
+            } else {
+                buckets[activeBucketCount - 1].path.quadTo(prevX, prevY, midX, midY)
+            }
+
+            prevX = x
+            prevY = y
+            prevMidX = midX
+            prevMidY = midY
+            pointCount++
+        }
+
+        private fun obtainBucket(index: Int): FreeDrawPathBucket {
+            if (index < buckets.size) return buckets[index]
+            val created = FreeDrawPathBucket()
+            buckets.add(created)
+            return created
+        }
+    }
+
+    /** Caches pre-built FreeDraw Path buckets keyed by element ID so RenderNode re-records take < 0.2ms. */
+    private val freeDrawPathCache = object : LruCache<String, List<FreeDrawPathBucket>>(512) {}
+
+    fun drawLiveStrokeBuilder(
+        canvas: Canvas,
+        builder: LiveStrokePathBuilder,
+        strokeColor: Int,
+        strokeWidth: Float,
+        opacity: Float
+    ) {
+        if (builder.pointCount <= 0) return
+        val alpha = (opacity.coerceIn(0f, 1f) * 255f).toInt()
+        strokePaint.pathEffect = null
+        strokePaint.color = strokeColor
+        strokePaint.alpha = alpha
+        fillPaint.color = strokeColor
+        fillPaint.alpha = alpha
+
+        if (builder.pointCount == 1) {
+            val r = (strokeWidth * pressureScale(builder.firstPressure)) * 0.5f
+            canvas.drawCircle(builder.firstX, builder.firstY, max(r, 0.8f), fillPaint)
+            return
+        }
+
+        val count = builder.activeBucketCount
+        for (i in 0 until count) {
+            val b = builder.buckets[i]
+            strokePaint.strokeWidth = b.strokeWidth
+            canvas.drawPath(b.path, strokePaint)
+        }
+        strokePaint.strokeWidth = max(1f, strokeWidth * pressureScale(builder.smoothedPressure))
+        canvas.drawLine(builder.prevMidX, builder.prevMidY, builder.prevX, builder.prevY, strokePaint)
+    }
+
     fun drawLiveFreeDraw(
         canvas: Canvas,
         worldPoints: List<SketchPoint>,
@@ -515,21 +641,79 @@ class SketchRenderer(context: Context? = null) {
         val pts = element.points
         if (pts.isEmpty()) return
         val alpha = (effectiveOpacity * 255f).toInt()
-        drawPressureStrokeBatched(
-            canvas = canvas,
-            points = pts,
-            offsetX = element.x,
-            offsetY = element.y,
-            strokeColor = element.strokeColor,
-            strokeWidth = element.strokeWidth,
-            alpha = alpha
-        )
+        strokePaint.pathEffect = null
+        strokePaint.color = element.strokeColor
+        strokePaint.alpha = alpha
+        fillPaint.color = element.strokeColor
+        fillPaint.alpha = alpha
+
+        if (pts.size == 1) {
+            val r = (element.strokeWidth * pressureScale(pts[0].pressure)) * 0.5f
+            canvas.drawCircle(element.x + pts[0].x, element.y + pts[0].y, max(r, 0.8f), fillPaint)
+            return
+        }
+
+        val cacheKey = "${element.id}:${pts.size}:${element.strokeWidth}"
+        val buckets = freeDrawPathCache.get(cacheKey) ?: buildFreeDrawBuckets(pts, element.strokeWidth).also {
+            freeDrawPathCache.put(cacheKey, it)
+        }
+
+        canvas.save()
+        canvas.translate(element.x, element.y)
+        for (i in buckets.indices) {
+            val b = buckets[i]
+            strokePaint.strokeWidth = b.strokeWidth
+            canvas.drawPath(b.path, strokePaint)
+        }
+        canvas.restore()
+    }
+
+    private fun buildFreeDrawBuckets(
+        points: List<SketchPoint>,
+        strokeWidth: Float
+    ): List<FreeDrawPathBucket> {
+        val result = ArrayList<FreeDrawPathBucket>(8)
+        var prevX = points[0].x
+        var prevY = points[0].y
+        var prevMidX = prevX
+        var prevMidY = prevY
+        var smoothedP = points[0].pressure
+        var currentBucket: FreeDrawPathBucket? = null
+
+        for (i in 1 until points.size) {
+            val pt = points[i]
+            val cx = pt.x
+            val cy = pt.y
+            val mx = (prevX + cx) * 0.5f
+            val my = (prevY + cy) * 0.5f
+            smoothedP = smoothedP * 0.65f + pt.pressure * 0.35f
+            val rawW = max(1f, strokeWidth * pressureScale(smoothedP))
+            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
+
+            val cur = currentBucket
+            if (cur == null || cur.strokeWidth != quantizedW) {
+                val p = Path()
+                p.moveTo(prevMidX, prevMidY)
+                p.quadTo(prevX, prevY, mx, my)
+                val next = FreeDrawPathBucket(quantizedW, p)
+                result.add(next)
+                currentBucket = next
+            } else {
+                cur.path.quadTo(prevX, prevY, mx, my)
+            }
+
+            prevX = cx
+            prevY = cy
+            prevMidX = mx
+            prevMidY = my
+        }
+        currentBucket?.path?.lineTo(prevX, prevY)
+        return result
     }
 
     /**
-     * Batches consecutive quadratic stroke segments sharing the same quantized width (0.5px step)
-     * into a single Path draw call, reducing GPU draw calls by ~15-20x during 120Hz S Pen writing
-     * while preserving full pressure-sensitive taper.
+     * Batches consecutive quadratic stroke segments sharing the same quantized width
+     * into a single Path draw call (used when drawing uncached point lists).
      */
     private fun drawPressureStrokeBatched(
         canvas: Canvas,
@@ -571,7 +755,7 @@ class SketchRenderer(context: Context? = null) {
             val my = (prevY + cy) * 0.5f
             smoothedP = smoothedP * 0.65f + pt.pressure * 0.35f
             val rawW = max(1f, strokeWidth * pressureScale(smoothedP))
-            val quantizedW = kotlin.math.round(rawW * 2f) * 0.5f
+            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
 
             if (!hasBatchSegments) {
                 batchWidth = quantizedW

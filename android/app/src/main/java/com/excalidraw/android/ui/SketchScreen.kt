@@ -194,9 +194,6 @@ fun SketchScreen(
                 SketchCanvasView(context).apply {
                     onElementCommitted = { el -> viewModel.addElementToActiveLayer(el) }
                     onElementsErased = { ids -> viewModel.eraseElements(ids) }
-                    onScratchErased = { outcome ->
-                        viewModel.applyScratchErase(outcome.eraseIds, outcome.updatedTexts)
-                    }
                     onElementMoved = { id, dx, dy -> viewModel.moveElementInActiveLayer(id, dx, dy) }
                     onElementResized = { id, nw, nh -> viewModel.resizeElementInActiveLayer(id, nw, nh) }
                     onElementSelected = { id -> viewModel.selectElement(id) }
@@ -248,7 +245,13 @@ fun SketchScreen(
                 .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             CompactTopBar(
-                uiState = uiState,
+                canUndo = uiState.canUndo,
+                canRedo = uiState.canRedo,
+                isPageMode = uiState.document.canvasMode == CanvasMode.PAGE,
+                currentPageIndex = uiState.document.currentPageIndex,
+                pageCount = uiState.document.pageCount,
+                hasUpdateBadge = uiState.updateState is UpdateUiState.Available ||
+                    uiState.updateState is UpdateUiState.ReadyToInstall,
                 onBackToProjects = fileActions.onBackToProjects,
                 onOpenFileMenu = { showFileMenu = true },
                 onUndo = { viewModel.undo() },
@@ -586,7 +589,12 @@ fun SketchScreen(
 
 @Composable
 private fun CompactTopBar(
-    uiState: SketchUiState,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    isPageMode: Boolean,
+    currentPageIndex: Int,
+    pageCount: Int,
+    hasUpdateBadge: Boolean,
     onBackToProjects: () -> Unit,
     onOpenFileMenu: () -> Unit,
     onUndo: () -> Unit,
@@ -596,8 +604,6 @@ private fun CompactTopBar(
     onAddPage: () -> Unit,
     onToggleImmersive: () -> Unit
 ) {
-    val hasUpdateBadge = uiState.updateState is UpdateUiState.Available ||
-        uiState.updateState is UpdateUiState.ReadyToInstall
     val iconColor = MaterialTheme.colorScheme.onSurface
     val disabledIconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f)
 
@@ -648,25 +654,25 @@ private fun CompactTopBar(
                 }
                 IconButton(
                     onClick = onUndo,
-                    enabled = uiState.canUndo,
+                    enabled = canUndo,
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.Undo,
                         contentDescription = "Undo",
-                        tint = if (uiState.canUndo) iconColor else disabledIconColor,
+                        tint = if (canUndo) iconColor else disabledIconColor,
                         modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
                     onClick = onRedo,
-                    enabled = uiState.canRedo,
+                    enabled = canRedo,
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.Redo,
                         contentDescription = "Redo",
-                        tint = if (uiState.canRedo) iconColor else disabledIconColor,
+                        tint = if (canRedo) iconColor else disabledIconColor,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -674,9 +680,9 @@ private fun CompactTopBar(
         }
 
         // Center pill: Page Navigator (ONLY shown in Page Mode)
-        if (uiState.document.canvasMode == CanvasMode.PAGE) {
-            val cur = uiState.document.currentPageIndex + 1
-            val total = uiState.document.pageCount
+        if (isPageMode) {
+            val cur = currentPageIndex + 1
+            val total = pageCount
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),

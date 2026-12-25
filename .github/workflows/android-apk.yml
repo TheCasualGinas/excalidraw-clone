@@ -70,15 +70,12 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Hết giật lag khi viết bằng S Pen & bỏ hoàn toàn popup chữ ở đáy màn hình**:
-            - Thêm lớp **cache ảnh nền (Background Bitmap Cache)** thứ 4 cho chấm/lưới/dòng kẻ và gom lô vẽ nét (\`drawPoints\`/\`drawLines\` & batching \`drawPath\`), giảm hàng nghìn lệnh vẽ GPU xuống chỉ còn vài lệnh mỗi khung hình 120Hz.
-            - Loại bỏ hoàn toàn nút popup \`"Aa → Chữ"\` và chặn recompose giữa nét viết (giãn auto-save xuống 2s không làm mới UI khi đang vẽ) — chuyển chữ viết tay chạy ngầm mượt mà sau ~1 giây ngừng viết.
-          - **Tự căn chữ viết tay thẳng hàng đẹp mắt**:
-            - Khi viết tiếp các từ sát nhau trên cùng một hàng, app tự ghép thẳng tắp trên cùng đường cơ sở (\`y\`) và đồng bộ cỡ chữ (\`fontSize\`).
-            - Khi xuống dòng mới bên dưới, tự căn thẳng lề trái với dòng trên (và tự hít dòng kẻ khi dùng Page Mode kiểu \`Lines\`).
-          - **Gạch xóa nhanh kiểu Apple/Samsung Notes (Scratch-to-Erase)**:
-            - Gạch nguệch ngoạc qua lại bằng bút đè lên chữ hoặc nét vẽ để xóa ngay vùng bị gạch (nếu gạch đè lên 1 từ trong câu dài thì xóa đúng từ đó, vẫn giữ các từ còn lại, rung nhẹ xác nhận và hỗ trợ 1 chạm Undo khôi phục).
-          - **Bỏ tự quét ảnh chụp màn hình khi rút bút**: giữ nguyên luồng **Share ảnh → Infinite Mode** siêu ổn định và bỏ quyền đọc ảnh không cần thiết.
+          - **Gỡ bỏ hoàn toàn nhận diện chữ viết tay (ML Kit) & Gạch xóa nhanh**:
+            - Xóa toàn bộ thư viện ML Kit Digital Ink và logic nhận diện chữ / gạch xóa — file APK nhẹ đi hơn 3 lần (~3–4 MB) và giải phóng hoàn toàn RAM/CPU nền.
+          - **Đại tu toàn bộ engine vẽ cho độ mượt tối đa trên S Pen**:
+            - Thay 4 lớp Bitmap CPU toàn màn hình (~40–70 MB RAM & nghẽn upload texture sang GPU sau mỗi nét) bằng **GPU `RenderNode` phần cứng** trực tiếp trong VRAM (và bỏ qua hoàn toàn các layer trống để giảm overdraw xuống 0%).
+            - Xây đường nét trực tiếp theo kiểu **O(1) cộng dồn (`LiveStrokePathBuilder`)** + cache `Path` cho các nét đã vẽ → không bao giờ duyệt lại toàn bộ điểm nét cũ khi di chuyển bút.
+            - Đồng bộ nhịp khung hình vẽ theo Vsync của màn hình (bỏ `requestUnbufferedDispatch` gây giật nhịp trên Note 10 60Hz), giữ nét tạm thời khi nhấc bút để không chớp hình, và cô lập Compose recomposition để việc vẽ nét không làm render lại thanh công cụ hay Activity.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

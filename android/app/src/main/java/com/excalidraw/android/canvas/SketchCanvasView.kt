@@ -61,7 +61,6 @@ class SketchCanvasView(
 
     var onElementCommitted: ((SketchElement) -> Unit)? = null
     var onElementsErased: ((Set<String>) -> Unit)? = null
-    var onScratchErased: ((ScratchEraseOutcome) -> Unit)? = null
     var onElementMoved: ((String, Float, Float) -> Unit)? = null
     var onElementResized: ((String, Float, Float) -> Unit)? = null
     var onElementSelected: ((String?) -> Unit)? = null
@@ -91,6 +90,9 @@ class SketchCanvasView(
     private var lastStylusTimestampMs: Long = 0L
 
     private val liveFreeDrawPoints = ArrayList<SketchPoint>(256)
+    private val liveStrokeBuilder = SketchRenderer.LiveStrokePathBuilder()
+    /** Optimistic local stroke kept drawn between ACTION_UP and ViewModel document sync so pen lift never flickers. */
+    private var pendingCommittedElement: SketchElement? = null
     private var liveShapePreview: SketchElement.Shape? = null
     private var liveLinearPreview: SketchElement.Linear? = null
     private var dragStartWorldX = 0f
@@ -114,6 +116,7 @@ class SketchCanvasView(
         quickShapeDragOriginWorldX = lastPt?.x ?: viewport.screenToWorldX(quickShapeHoldAnchorScreenX)
         quickShapeDragOriginWorldY = lastPt?.y ?: screenToPageLocalY(quickShapeHoldAnchorScreenY)
         liveFreeDrawPoints.clear()
+        liveStrokeBuilder.clear()
         interaction = Interaction.QUICK_SHAPE_EDIT
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         postDelayed(quickShapeRegularizeRunnable, 480L)
@@ -273,6 +276,9 @@ class SketchCanvasView(
             this.viewport = viewport
         }
         val needsSync = docChanged || vpChanged || switchedToPage || openedInfiniteImageDoc
+        if (docChanged) {
+            pendingCommittedElement = null
+        }
         if (needsSync) {
             cacheManager.syncCaches(
                 document = this.document,
@@ -336,10 +342,15 @@ class SketchCanvasView(
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE -> {
+                    val dx = abs(event.x - hoverScreenX)
+                    val dy = abs(event.y - hoverScreenY)
+                    val wasVisible = hoverVisible
                     hoverVisible = true
-                    hoverScreenX = event.x
-                    hoverScreenY = event.y
-                    invalidate()
+                    if (!wasVisible || dx >= 2f || dy >= 2f) {
+                        hoverScreenX = event.x
+                        hoverScreenY = event.y
+                        invalidate()
+                    }
                     return true
                 }
 
@@ -365,9 +376,6 @@ class SketchCanvasView(
             lastStylusTimestampMs = SystemClock.uptimeMillis()
             hoverVisible = false
             resetMultiTouchTap()
-            if (action == MotionEvent.ACTION_DOWN) {
-                requestUnbufferedDispatch(event)
-            }
         }
 
         // ==================== Multi-finger (2+ fingers) Pinch/Pan & 2/3-Finger Tap ====================
@@ -558,6 +566,7 @@ class SketchCanvasView(
                         liveFreeDrawPoints.clear()
                         clearQuickShape()
                         liveFreeDrawPoints.add(SketchPoint(wx, wy, pressure))
+                        liveStrokeBuilder.start(wx, wy, pressure)
                         quickShapeHoldAnchorScreenX = event.x
                         quickShapeHoldAnchorScreenY = event.y
                         if (gestureSettings.quickShapeEnabled) {
@@ -650,6 +659,7 @@ class SketchCanvasView(
                         if (sideButtonEraser) {
                             clearQuickShape()
                             liveFreeDrawPoints.clear()
+                            liveStrokeBuilder.clear()
                             interaction = Interaction.ERASE
                             val wx = viewport.screenToWorldX(event.x)
                             val wy = screenToPageLocalY(event.y)
@@ -790,36 +800,21 @@ class SketchCanvasView(
                     Interaction.DRAW_PEN -> {
                         clearQuickShape()
                         if (liveFreeDrawPoints.isNotEmpty() && action == MotionEvent.ACTION_UP) {
-                            val strokePts = liveFreeDrawPoints.toList()
+                            val el = SketchElement.FreeDraw.fromWorldPoints(
+                                worldPoints = liveFreeDrawPoints.toList(),
+                                strokeColor = strokeColor,
+                                strokeWidth = strokeWidth,
+                                opacity = 1f,
+                                simulatePressure = !isStylus
+                            )
                             liveFreeDrawPoints.clear()
+                            liveStrokeBuilder.clear()
                             interaction = Interaction.NONE
-
-                            val scratchOutcome = if (gestureSettings.scratchToEraseEnabled) {
-                                ScratchEraseDetector.detect(
-                                    worldPoints = strokePts,
-                                    elements = document.activeLayer.elements
-                                ) { text, size, style ->
-                                    renderer.measureTextBounds(text, size, style)
-                                }
-                            } else {
-                                ScratchEraseOutcome()
-                            }
-
-                            if (scratchOutcome.hasChanges) {
-                                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                onScratchErased?.invoke(scratchOutcome)
-                            } else {
-                                val el = SketchElement.FreeDraw.fromWorldPoints(
-                                    worldPoints = strokePts,
-                                    strokeColor = strokeColor,
-                                    strokeWidth = strokeWidth,
-                                    opacity = 1f,
-                                    simulatePressure = !isStylus
-                                )
-                                onElementCommitted?.invoke(el)
-                            }
+                            pendingCommittedElement = el
+                            onElementCommitted?.invoke(el)
                         } else {
                             liveFreeDrawPoints.clear()
+                            liveStrokeBuilder.clear()
                             interaction = Interaction.NONE
                         }
                     }
@@ -968,12 +963,13 @@ class SketchCanvasView(
     }
 
     private fun appendLivePointFiltered(wx: Float, wy: Float, pressure: Float) {
-        val minDist = 1.5f / viewport.zoom
+        val minDist = 1.6f / viewport.zoom
         if (liveFreeDrawPoints.isNotEmpty()) {
             val last = liveFreeDrawPoints.last()
             if (hypot(wx - last.x, wy - last.y) < minDist) return
         }
         liveFreeDrawPoints.add(SketchPoint(wx, wy, pressure))
+        liveStrokeBuilder.addPoint(wx, wy, pressure, strokeWidth)
     }
 
     private fun beginPanZoom(event: MotionEvent) {
@@ -1073,6 +1069,7 @@ class SketchCanvasView(
     private fun cancelInProgressDrawing() {
         clearQuickShape()
         liveFreeDrawPoints.clear()
+        liveStrokeBuilder.clear()
         liveShapePreview = null
         liveLinearPreview = null
         if (pendingEraseIds.isNotEmpty()) {
@@ -1097,10 +1094,11 @@ class SketchCanvasView(
 
         val activeLayer = document.activeLayer
         cacheManager.drawBackground(canvas, document, viewport)
-        cacheManager.drawBelowActive(canvas, viewport)
-        cacheManager.drawActiveStatic(canvas, activeLayer, viewport)
+        cacheManager.drawBelowActive(canvas, document, viewport)
+        cacheManager.drawActiveStatic(canvas, document, activeLayer, viewport, pendingEraseIds)
 
-        val hasLiveOverlay = liveFreeDrawPoints.isNotEmpty() ||
+        val hasLiveOverlay = liveStrokeBuilder.pointCount > 0 ||
+            pendingCommittedElement != null ||
             quickShapeCurrent != null ||
             liveShapePreview != null ||
             liveLinearPreview != null ||
@@ -1114,10 +1112,14 @@ class SketchCanvasView(
             canvas.scale(viewport.zoom, viewport.zoom)
             canvas.translate(0f, activePageTopY())
 
-            if (liveFreeDrawPoints.isNotEmpty()) {
-                renderer.drawLiveFreeDraw(
+            pendingCommittedElement?.let { pending ->
+                renderer.drawElement(canvas, pending, opacityMultiplier = activeLayer.opacity)
+            }
+
+            if (liveStrokeBuilder.pointCount > 0) {
+                renderer.drawLiveStrokeBuilder(
                     canvas = canvas,
-                    worldPoints = liveFreeDrawPoints,
+                    builder = liveStrokeBuilder,
                     strokeColor = strokeColor,
                     strokeWidth = strokeWidth,
                     opacity = activeLayer.opacity
@@ -1165,7 +1167,7 @@ class SketchCanvasView(
             canvas.restore()
         }
 
-        cacheManager.drawAboveActive(canvas, viewport)
+        cacheManager.drawAboveActive(canvas, document, viewport)
 
         // Draw floating Procreate-style QuickShape hint pill above snapped shape
         quickShapeCurrent?.let { qs ->
