@@ -77,6 +77,28 @@ object ShizukuSPenManager {
         }
     }
 
+    @Volatile private var pendingDetachElapsedMs: Long = 0L
+
+    fun consumeRecentDetach(windowMs: Long = 6_000L): Boolean {
+        val ts = pendingDetachElapsedMs
+        if (ts <= 0L) return false
+        val age = SystemClock.elapsedRealtime() - ts
+        if (age in 0L..windowMs) {
+            pendingDetachElapsedMs = 0L
+            return true
+        }
+        return false
+    }
+
+    fun copyRecentScreenshotToCache(context: Context, maxAgeSeconds: Long = 30L): Pair<String, java.io.File>? {
+        val svc = service ?: return null
+        val cacheDir = context.externalCacheDir ?: return null
+        val dest = java.io.File(cacheDir, "recent_screenshot_tmp.bin")
+        val meta = runCatching { svc.copyRecentScreenshotTo(dest.absolutePath, maxAgeSeconds) }.getOrDefault("")
+        if (meta.isBlank() || !dest.exists() || dest.length() < 1024L) return null
+        return meta to dest
+    }
+
     private val callback = object : IAppSPenCallback.Stub() {
         override fun onPenSwitch(code: String?, value: String?, rawLine: String?) {
             val st = _status.value
@@ -85,6 +107,7 @@ object ShizukuSPenManager {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastLaunchUptimeMs < 650L) return
                 lastLaunchUptimeMs = now
+                pendingDetachElapsedMs = now
                 val ctx = appContext ?: return
                 val comp = "${ctx.packageName}/${MainActivity::class.java.name}"
                 runCatching { service?.launchExcalidraw(comp, st.wakeScreen) }

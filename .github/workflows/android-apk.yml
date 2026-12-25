@@ -70,14 +70,11 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Chụp màn hình → Rút S Pen tự tạo dự án mới & dán ảnh (< 30 giây) (Screen Write)**:
-            - Chụp màn hình rồi rút S Pen trong vòng **30 giây**: app tự tạo dự án mới khớp đúng tỉ lệ ảnh chụp màn hình, dán ảnh vào **Layer 1 (\`Ảnh chụp màn hình\`, tự khóa)** và kích hoạt sẵn **Layer 2 (\`Ghi chú\`)** để khoanh/ghi chú thoải mái mà tẩy không bao giờ dính ảnh nền (chống lặp trùng ảnh).
-            - Cấp quyền đọc ảnh 1 lần trong **Cài đặt → Chụp màn hình → Rút bút tự dán (<30s)**; hỗ trợ thêm **Chia sẻ ảnh trực tiếp (\`Share\`)** từ thanh preview chụp màn hình Android vào thẳng app.
-          - **Thu gọn cụm Bút / Tẩy ở chế độ ẩn UI**:
-            - Bỏ chữ \`Bút\` / \`Tẩy\`, chỉ giữ **2 icon gọn** với đúng icon cục tẩy đồng bộ thanh công cụ dưới.
-          - **Bỏ toàn bộ popup thông báo (Snackbar)**:
-            - Tắt sạch popup thông báo khi thực hiện mọi thao tác trong app — trải nghiệm yên tĩnh, chỉ giữ phản hồi rung nhẹ.
-          - **Giữ nguyên toàn bộ tính năng v0.5.0**: bấm nút cạnh S Pen đổi Bút ↔ Tẩy, đổi độ rộng & độ dài trang, Page Mode cuộn dọc như PDF, luôn Full Screen né punch-hole, Archive lưu trữ dự án, QuickShape Procreate, và Nhận diện chữ viết tay Anh + Việt offline.
+          - **Sửa lỗi rút S Pen không tự dán ảnh chụp màn hình (< 30 giây)**:
+            - Bổ sung cơ chế đọc ảnh chụp màn hình dự phòng trực tiếp qua **Shizuku** (không cần cấp thêm quyền lưu trữ) song song với \`MediaStore\` (có tự thử lại khi Android 16 đang ghi xong file ảnh) và bắt trực tiếp trong \`onResume()\` khi rút S Pen.
+          - **Đưa ảnh chụp màn hình & Share ảnh vào Infinite Mode**:
+            - Cả 2 luồng (**rút S Pen sau khi chụp màn hình < 30s** và **bấm Share ảnh từ thanh preview**) đều tự tạo dự án mới ở **Infinite Mode** (nền chấm Dotted, ảnh căn giữa gọn gàng trên **Layer 1 khóa**, **Layer 2 Ghi chú** mở sẵn để khoanh vẽ & zoom/pan tự do vô hạn xung quanh ảnh).
+          - **Giữ nguyên toàn bộ tính năng v0.6.0**: bỏ toàn bộ popup thông báo, cụm Bút/Tẩy ẩn UI chỉ còn 2 icon gọn, bấm nút cạnh S Pen đổi Bút ↔ Tẩy, đổi kích thước trang, Page Mode cuộn dọc như PDF, Archive, QuickShape, và Nhận diện chữ viết tay offline.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

@@ -19,6 +19,7 @@ import com.excalidraw.android.model.SketchDocument
 import com.excalidraw.android.model.SketchElement
 import com.excalidraw.android.model.SketchPage
 import com.excalidraw.android.model.newElementId
+import com.excalidraw.android.spen.ShizukuSPenManager
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -30,9 +31,9 @@ import kotlin.math.roundToInt
  * Pure-Kotlin Screen Write logic (unit-testable on JVM):
  * - Checks whether a MediaStore image is a fresh screenshot captured within [windowMs] (default 30s)
  *   and hasn't already been imported.
- * - Builds a ready-to-annotate Page Mode [SketchDocument] whose Page 1 matches the screenshot's exact
- *   aspect ratio, places the screenshot on a locked background Layer 1 ("Ảnh chụp màn hình"), and
- *   activates an unlocked Layer 2 ("Ghi chú") so erasing strokes never touches the screenshot.
+ * - Builds an Infinite Mode [SketchDocument] placing the screenshot on locked background Layer 1
+ *   ("Ảnh chụp màn hình") and activating unlocked Layer 2 ("Ghi chú") so you can annotate and zoom/pan
+ *   infinitely around the screenshot while erasing never touches the screenshot background.
  */
 object ScreenshotProjectBuilder {
 
@@ -45,16 +46,21 @@ object ScreenshotProjectBuilder {
         nowMs: Long,
         mediaId: Long,
         lastImportedId: Long,
-        windowMs: Long = DEFAULT_WINDOW_MS
+        windowMs: Long = DEFAULT_WINDOW_MS,
+        bucketName: String? = null
     ): Boolean {
         if (mediaId <= 0L || mediaId == lastImportedId) return false
         val pathLower = relativePath.orEmpty().lowercase(Locale.ROOT)
         val nameLower = displayName.orEmpty().lowercase(Locale.ROOT)
-        val looksLikeScreenshot = pathLower.contains("screenshot") || nameLower.startsWith("screenshot")
+        val bucketLower = bucketName.orEmpty().lowercase(Locale.ROOT)
+        if (nameLower.startsWith(".") || nameLower.contains(".pending")) return false
+        val looksLikeScreenshot = pathLower.contains("screenshot") ||
+            nameLower.startsWith("screenshot") ||
+            bucketLower.contains("screenshot")
         if (!looksLikeScreenshot) return false
         val ageMs = nowMs - capturedAtMs
-        // Allow up to 2s clock skew forward, and up to windowMs (30s) backward
-        return ageMs in -2_000L..windowMs
+        // Allow up to 3s clock skew forward, and up to windowMs (30s) backward
+        return ageMs in -3_000L..windowMs
     }
 
     fun buildScreenWriteDocument(
@@ -68,14 +74,14 @@ object ScreenshotProjectBuilder {
         val safePxW = max(1, pixelWidth).toFloat()
         val safePxH = max(1, pixelHeight).toFloat()
         val aspect = safePxH / safePxW
-        val pageW = SketchDocument.DEFAULT_PAGE_WIDTH
-        val pageH = (pageW * aspect).coerceIn(360f, 2600f)
+        val imgW = SketchDocument.DEFAULT_PAGE_WIDTH
+        val imgH = (imgW * aspect).coerceIn(360f, 2600f)
 
         val bgImage = SketchElement.Image(
             x = 0f,
             y = 0f,
-            width = pageW,
-            height = pageH,
+            width = imgW,
+            height = imgH,
             imageDataBase64 = imageBase64,
             mimeType = mimeType
         )
@@ -102,38 +108,35 @@ object ScreenshotProjectBuilder {
             layers = listOf(bgLayer, notesLayer),
             activeLayerId = notesLayer.id
         )
-        val extraPages = List(SketchDocument.DEFAULT_PAGE_MODE_COUNT - 1) {
-            val l = Layer(id = newElementId(), name = "Layer 1", zIndex = 0)
-            SketchPage(id = newElementId(), layers = listOf(l), activeLayerId = l.id)
-        }
-        val allPages = listOf(page1) + extraPages
         return SketchDocument(
             id = newElementId(),
             title = title,
             updatedAt = System.currentTimeMillis(),
             backgroundColor = if (isDarkTheme) ExcalidrawPalette.DARK_BG else ExcalidrawPalette.LIGHT_BG,
             isDarkTheme = isDarkTheme,
-            canvasMode = CanvasMode.PAGE,
-            canvasPattern = CanvasPattern.BLANK,
-            pageWidth = pageW,
-            pageHeight = pageH,
+            canvasMode = CanvasMode.INFINITE,
+            canvasPattern = CanvasPattern.DOTTED,
+            pageWidth = imgW,
+            pageHeight = imgH,
             layers = page1.layers,
             activeLayerId = notesLayer.id,
-            pages = allPages,
+            pages = listOf(page1),
             currentPageIndex = 0
         )
     }
 }
 
 /**
- * Android MediaStore & Uri loader for Screen Write:
- * detects a screenshot captured within the last 30 seconds when pulling out the S Pen,
- * or imports a shared screenshot directly via ACTION_SEND.
+ * Android MediaStore + Shizuku fallback loader for Screen Write:
+ * 1. Tries standard MediaStore when image permission is granted.
+ * 2. Falls back seamlessly to Shizuku UID 2000 screenshot reader when Shizuku is running
+ *    (so pulling S Pen after a screenshot works immediately even without extra storage permission!).
+ * 3. Supports direct ACTION_SEND image sharing into Infinite Mode.
  */
 object ScreenshotAutoImporter {
 
     private const val PREFS = "excalidraw_prefs"
-    private const val KEY_LAST_SCREENSHOT_ID = "last_auto_imported_screenshot_id"
+    private const val KEY_LAST_SCREENSHOT_KEY = "last_auto_imported_screenshot_key"
 
     fun requiredImagePermission(): String =
         if (Build.VERSION.SDK_INT >= 33) {
@@ -146,32 +149,75 @@ object ScreenshotAutoImporter {
         ContextCompat.checkSelfPermission(context, requiredImagePermission()) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Checks MediaStore for the newest screenshot captured within [windowMs] (default 30s).
-     * Returns a newly built 2-layer [SketchDocument] (locked screenshot + active notes layer)
-     * or null if no fresh unimported screenshot exists (or permission isn't granted).
+     * Searches MediaStore (and Shizuku fallback) for a fresh unimported screenshot taken within [windowMs].
+     * Returns a newly built Infinite Mode 2-layer [SketchDocument] or null if none found.
      */
     fun findAndBuildRecentScreenshotProject(
         context: Context,
         isDarkTheme: Boolean,
         windowMs: Long = ScreenshotProjectBuilder.DEFAULT_WINDOW_MS
     ): SketchDocument? {
-        if (!hasImagePermission(context)) return null
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val lastImportedId = prefs.getLong(KEY_LAST_SCREENSHOT_ID, -1L)
-        val nowMs = System.currentTimeMillis()
+        val lastKey = prefs.getString(KEY_LAST_SCREENSHOT_KEY, null)
 
+        // Path 1: Standard Android MediaStore (if permission granted)
+        if (hasImagePermission(context)) {
+            val found = queryMediaStoreScreenshot(context, lastKey, windowMs)
+            if (found != null) {
+                val (key, uri) = found
+                val doc = buildProjectFromImageUri(context, uri, isDarkTheme)
+                if (doc != null) {
+                    prefs.edit().putString(KEY_LAST_SCREENSHOT_KEY, key).apply()
+                    return doc
+                }
+            }
+        }
+
+        // Path 2: Shizuku UID 2000 direct fallback (reads Pictures/Screenshots & DCIM/Screenshots)
+        val shizukuResult = ShizukuSPenManager.copyRecentScreenshotToCache(
+            context = context,
+            maxAgeSeconds = (windowMs / 1000L).coerceAtLeast(10L)
+        )
+        if (shizukuResult != null) {
+            val (meta, tempFile) = shizukuResult
+            val key = "fs:$meta"
+            if (key != lastKey) {
+                val bytes = runCatching { tempFile.readBytes() }.getOrNull()
+                runCatching { tempFile.delete() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val doc = buildProjectFromBytes(bytes, isDarkTheme)
+                    if (doc != null) {
+                        prefs.edit().putString(KEY_LAST_SCREENSHOT_KEY, key).apply()
+                        return doc
+                    }
+                }
+            } else {
+                runCatching { tempFile.delete() }
+            }
+        }
+
+        return null
+    }
+
+    private fun queryMediaStoreScreenshot(
+        context: Context,
+        lastKey: String?,
+        windowMs: Long
+    ): Pair<String, Uri>? {
+        val nowMs = System.currentTimeMillis()
         val projection = buildList {
             add(MediaStore.Images.Media._ID)
             add(MediaStore.Images.Media.DISPLAY_NAME)
             add(MediaStore.Images.Media.DATE_ADDED)
             add(MediaStore.Images.Media.DATE_MODIFIED)
             add(MediaStore.Images.Media.DATE_TAKEN)
+            add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             if (Build.VERSION.SDK_INT >= 29) {
                 add(MediaStore.Images.Media.RELATIVE_PATH)
             }
         }.toTypedArray()
 
-        val found: Pair<Long, Uri> = runCatching {
+        return runCatching {
             context.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -179,27 +225,31 @@ object ScreenshotAutoImporter {
                 null,
                 "${MediaStore.Images.Media.DATE_ADDED} DESC"
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val addedCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-                val modCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
-                val takenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+                val idCol = cursor.getColumnIndex(MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val addedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                val modCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+                val takenCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                val bucketCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                 val relCol = if (Build.VERSION.SDK_INT >= 29) {
                     cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
                 } else {
                     -1
                 }
+                if (idCol < 0) return@use null
 
-                // Inspect the latest 10 images (handles cases where camera/download interleave)
                 var checked = 0
-                while (cursor.moveToNext() && checked < 10) {
+                while (cursor.moveToNext() && checked < 15) {
                     checked++
                     val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol)
+                    val key = "ms:$id"
+                    if (key == lastKey) continue
+                    val name = if (nameCol >= 0) cursor.getString(nameCol) else null
                     val relPath = if (relCol >= 0) cursor.getString(relCol) else null
-                    val addedMs = cursor.getLong(addedCol) * 1000L
-                    val modMs = cursor.getLong(modCol) * 1000L
-                    val takenMs = cursor.getLong(takenCol)
+                    val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) else null
+                    val addedMs = if (addedCol >= 0) cursor.getLong(addedCol) * 1000L else 0L
+                    val modMs = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
+                    val takenMs = if (takenCol >= 0 && !cursor.isNull(takenCol)) cursor.getLong(takenCol) else 0L
                     val bestMs = max(max(addedMs, modMs), takenMs)
 
                     if (ScreenshotProjectBuilder.isRecentScreenshot(
@@ -208,25 +258,21 @@ object ScreenshotAutoImporter {
                             capturedAtMs = bestMs,
                             nowMs = nowMs,
                             mediaId = id,
-                            lastImportedId = lastImportedId,
-                            windowMs = windowMs
+                            lastImportedId = -1L,
+                            windowMs = windowMs,
+                            bucketName = bucket
                         )
                     ) {
                         val contentUri = ContentUris.withAppendedId(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                             id
                         )
-                        return@use (id to contentUri)
+                        return@use (key to contentUri)
                     }
                 }
                 null
             }
-        }.getOrNull() ?: return null
-
-        val (mediaId, uri) = found
-        val doc = buildProjectFromImageUri(context, uri, isDarkTheme) ?: return null
-        prefs.edit().putLong(KEY_LAST_SCREENSHOT_ID, mediaId).apply()
-        return doc
+        }.getOrNull()
     }
 
     fun buildProjectFromImageUri(
@@ -234,9 +280,17 @@ object ScreenshotAutoImporter {
         uri: Uri,
         isDarkTheme: Boolean
     ): SketchDocument? {
+        val rawBytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return null
+        return buildProjectFromBytes(rawBytes, isDarkTheme)
+    }
+
+    private fun buildProjectFromBytes(
+        rawBytes: ByteArray,
+        isDarkTheme: Boolean
+    ): SketchDocument? {
         return runCatching {
-            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return null
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
             val srcW = opts.outWidth

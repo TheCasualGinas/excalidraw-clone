@@ -443,6 +443,10 @@ class MainActivity : ComponentActivity() {
         ShizukuSPenManager.refresh()
         hasImagePermissionState.value =
             com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)
+        // Catch S Pen detach even if Android brought an existing task to front without calling onNewIntent
+        if (ShizukuSPenManager.consumeRecentDetach()) {
+            triggerQuickSketchOrScreenshot(viewModel.uiState.value.projects)
+        }
     }
 
     override fun onPause() {
@@ -458,7 +462,7 @@ class MainActivity : ComponentActivity() {
     private fun handleLaunchIntent(intent: Intent?, existingProjects: List<com.excalidraw.android.model.ProjectSummary>) {
         if (intent == null) return
 
-        // 1. Direct Share of screenshot / image from Android screenshot bar or Gallery
+        // 1. Direct Share of screenshot / image from Android screenshot bar or Gallery -> Infinite Mode
         if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
             @Suppress("DEPRECATION")
             val sharedUri: Uri? = if (Build.VERSION.SDK_INT >= 33) {
@@ -483,38 +487,57 @@ class MainActivity : ComponentActivity() {
         val isQuickSketchLaunch = intent.action == Intent.ACTION_CREATE_NOTE ||
             intent.getBooleanExtra("spen_auto_launch", false)
         if (isQuickSketchLaunch) {
-            val autoImportEnabled = viewModel.uiState.value.gestureSettings.autoImportScreenshotOnSPen
-            if (autoImportEnabled && com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)) {
-                val darkTheme = viewModel.uiState.value.effectiveDarkTheme
-                val alreadyInEditor = viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR
-                val currentDoc = if (alreadyInEditor) viewModel.uiState.value.document else null
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val screenWriteDoc = com.excalidraw.android.io.ScreenshotAutoImporter
+            // Consume in-memory detach flag so onResume doesn't double-trigger
+            ShizukuSPenManager.consumeRecentDetach()
+            triggerQuickSketchOrScreenshot(existingProjects)
+        }
+    }
+
+    private fun triggerQuickSketchOrScreenshot(existingProjects: List<com.excalidraw.android.model.ProjectSummary>) {
+        val autoImportEnabled = viewModel.uiState.value.gestureSettings.autoImportScreenshotOnSPen
+        val canReadViaMediaOrShizuku =
+            com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext) ||
+                ShizukuSPenManager.status.value.isListening ||
+                ShizukuSPenManager.status.value.permissionGranted
+
+        if (autoImportEnabled && canReadViaMediaOrShizuku) {
+            val darkTheme = viewModel.uiState.value.effectiveDarkTheme
+            val alreadyInEditor = viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR
+            val currentDoc = if (alreadyInEditor) viewModel.uiState.value.document else null
+            lifecycleScope.launch(Dispatchers.IO) {
+                // Retry briefly (0ms, 400ms, 900ms) in case Android 16 SystemUI is still finalizing IS_PENDING screenshot file
+                val retryDelays = longArrayOf(0L, 400L, 500L)
+                var screenWriteDoc: SketchDocument? = null
+                for (waitMs in retryDelays) {
+                    if (waitMs > 0L) delay(waitMs)
+                    screenWriteDoc = com.excalidraw.android.io.ScreenshotAutoImporter
                         .findAndBuildRecentScreenshotProject(
                             context = applicationContext,
                             isDarkTheme = darkTheme,
                             windowMs = com.excalidraw.android.io.ScreenshotProjectBuilder.DEFAULT_WINDOW_MS
                         )
-                    if (screenWriteDoc != null) {
-                        withContext(repoDispatcher) {
-                            if (currentDoc != null) repository.saveProject(currentDoc)
-                            repository.saveProject(screenWriteDoc)
-                        }
-                        val updatedList = withContext(repoDispatcher) { repository.listProjects() }
-                        withContext(Dispatchers.Main) {
-                            viewModel.setProjectsList(updatedList)
-                            viewModel.openDocumentInEditor(screenWriteDoc)
-                            viewModel.selectTool(com.excalidraw.android.model.ToolType.PEN)
-                        }
-                        return@launch
-                    }
-                    withContext(Dispatchers.Main) {
-                        openFallbackQuickSketch(existingProjects)
-                    }
+                    if (screenWriteDoc != null) break
                 }
-            } else {
-                openFallbackQuickSketch(existingProjects)
+
+                if (screenWriteDoc != null) {
+                    withContext(repoDispatcher) {
+                        if (currentDoc != null) repository.saveProject(currentDoc)
+                        repository.saveProject(screenWriteDoc)
+                    }
+                    val updatedList = withContext(repoDispatcher) { repository.listProjects() }
+                    withContext(Dispatchers.Main) {
+                        viewModel.setProjectsList(updatedList)
+                        viewModel.openDocumentInEditor(screenWriteDoc)
+                        viewModel.selectTool(com.excalidraw.android.model.ToolType.PEN)
+                    }
+                    return@launch
+                }
+                withContext(Dispatchers.Main) {
+                    openFallbackQuickSketch(existingProjects)
+                }
             }
+        } else {
+            openFallbackQuickSketch(existingProjects)
         }
     }
 

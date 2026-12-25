@@ -666,9 +666,9 @@ class ExcalidrawAndroidTest {
             pixelHeight = 2280,
             isDarkTheme = true
         )
-        assertEquals(CanvasMode.PAGE, doc.canvasMode)
-        assertEquals(CanvasPattern.BLANK, doc.canvasPattern)
-        assertEquals(10, doc.pageCount)
+        assertEquals(CanvasMode.INFINITE, doc.canvasMode)
+        assertEquals(CanvasPattern.DOTTED, doc.canvasPattern)
+        assertEquals(1, doc.pageCount)
         assertEquals(2, doc.layers.size)
         assertTrue(doc.layers[0].isLocked)
         assertEquals(1, doc.layers[0].elements.size)

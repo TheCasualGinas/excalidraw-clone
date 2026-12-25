@@ -241,6 +241,9 @@ class SketchCanvasView(
         val switchedToPage = (this.document.canvasMode != CanvasMode.PAGE && document.canvasMode == CanvasMode.PAGE) ||
             (document.canvasMode == CanvasMode.PAGE && this.document.id != document.id) ||
             pageSizeChanged
+        val openedInfiniteImageDoc = document.canvasMode == CanvasMode.INFINITE &&
+            this.document.id != document.id &&
+            document.sortedLayers.firstOrNull()?.elements?.firstOrNull() is SketchElement.Image
         val docChanged = this.document != document
         val vpChanged = this.viewport != viewport && interaction != Interaction.PAN_ZOOM
         this.document = document
@@ -253,14 +256,14 @@ class SketchCanvasView(
         this.strokeStyle = strokeStyle
         this.roughness = roughness
         this.selectedElementId = selectedElementId
-        if (switchedToPage && width > 0 && height > 0) {
+        if ((switchedToPage || openedInfiniteImageDoc) && width > 0 && height > 0) {
             val fitted = computeFitPageViewport()
             this.viewport = fitted
             onViewportChanged?.invoke(fitted)
         } else if (vpChanged) {
             this.viewport = viewport
         }
-        if (docChanged || vpChanged || switchedToPage) {
+        if (docChanged || vpChanged || switchedToPage || openedInfiniteImageDoc) {
             cacheManager.syncCaches(
                 document = this.document,
                 viewport = this.viewport,
@@ -274,7 +277,9 @@ class SketchCanvasView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cacheManager.ensureSize(w, h)
-        if (document.canvasMode == CanvasMode.PAGE && viewport == ViewportState()) {
+        val hasInitialImage = document.canvasMode == CanvasMode.INFINITE &&
+            document.sortedLayers.firstOrNull()?.elements?.firstOrNull() is SketchElement.Image
+        if ((document.canvasMode == CanvasMode.PAGE || hasInitialImage) && viewport == ViewportState()) {
             val fitted = computeFitPageViewport()
             viewport = fitted
             onViewportChanged?.invoke(fitted)

@@ -242,15 +242,15 @@ fun SettingsBottomSheet(
 
             SettingSwitchRow(
                 title = "Chụp màn hình → Rút bút tự dán (<30s)",
-                subtitle = if (hasImagePermission) {
-                    "Sẵn sàng ✓ — chụp màn hình rồi rút S Pen trong 30s sẽ tự tạo dự án mới và dán ảnh làm lớp nền"
+                subtitle = if (hasImagePermission || shizukuStatus.isListening) {
+                    "Sẵn sàng ✓ — chụp màn hình rồi rút S Pen trong 30s sẽ tự mở Infinite Mode và dán ảnh làm lớp nền"
                 } else {
-                    "Cần cấp quyền đọc Ảnh chụp màn hình (1 lần) để tự dán khi rút bút"
+                    "Bật Shizuku hoặc cấp quyền đọc Ảnh để tự dán ảnh chụp màn hình vào Infinite Mode"
                 },
                 checked = gestureSettings.autoImportScreenshotOnSPen,
                 onCheckedChange = { enable ->
                     onUpdateGestures(gestureSettings.copy(autoImportScreenshotOnSPen = enable))
-                    if (enable && !hasImagePermission) {
+                    if (enable && !hasImagePermission && !shizukuStatus.isListening) {
                         onRequestImagePermission()
                     }
                 }
