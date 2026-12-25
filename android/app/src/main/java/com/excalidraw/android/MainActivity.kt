@@ -690,6 +690,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val isStylusKey = event.keyCode == android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY ||
+            event.keyCode == android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY ||
+            event.keyCode == android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL
+        if (isStylusKey && viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (viewModel.handleSPenSideButtonClick()) {
+                    window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    return true
+                }
+            }
+            if (event.action == android.view.KeyEvent.ACTION_UP) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {

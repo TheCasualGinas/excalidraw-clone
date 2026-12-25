@@ -158,6 +158,7 @@ fun SketchScreen(
     var showLayersSheet by remember { mutableStateOf(false) }
     var showStylePanel by remember { mutableStateOf(false) }
     var showFileMenu by remember { mutableStateOf(false) }
+    var showPageSizeDialog by remember { mutableStateOf(false) }
     var canvasViewRef by remember { mutableStateOf<SketchCanvasView?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -204,6 +205,7 @@ fun SketchScreen(
                     onTextRequested = { wx, wy, editing -> viewModel.requestTextInput(wx, wy, editing) }
                     onViewportChanged = { vp -> viewModel.updateViewport(vp) }
                     onStylusSideButtonEraserChanged = { active -> viewModel.setStylusSideButtonEraser(active) }
+                    onStylusSideButtonClicked = { viewModel.handleSPenSideButtonClick() }
                     onActiveLayerBlocked = { reason -> viewModel.showMessage(reason) }
                     onFingerGestureTriggered = { action ->
                         when (action) {
@@ -571,6 +573,10 @@ fun SketchScreen(
                         onToggleRoughness = { viewModel.toggleRoughness() },
                         onSelectCanvasMode = { viewModel.setCanvasMode(it) },
                         onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
+                        onOpenPageSize = {
+                            showStylePanel = false
+                            showPageSizeDialog = true
+                        },
                         onResetZoom = resetViewHandler,
                         onClose = { showStylePanel = false }
                     )
@@ -629,8 +635,25 @@ fun SketchScreen(
             onDismiss = { showFileMenu = false },
             onSelectCanvasMode = { viewModel.setCanvasMode(it) },
             onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
+            onOpenPageSize = {
+                showFileMenu = false
+                showPageSizeDialog = true
+            },
             onResetZoom = resetViewHandler,
             actions = fileActions
+        )
+    }
+
+    // 5b. Page Width & Height customization dialog
+    if (showPageSizeDialog) {
+        PageSizeDialog(
+            currentWidth = uiState.document.pageWidth,
+            currentHeight = uiState.document.pageHeight,
+            onDismiss = { showPageSizeDialog = false },
+            onConfirm = { newW, newH ->
+                showPageSizeDialog = false
+                viewModel.setPageSize(newW, newH)
+            }
         )
     }
 
@@ -1049,6 +1072,7 @@ private fun CompactStylePanel(
     onToggleRoughness: () -> Unit,
     onSelectCanvasMode: (CanvasMode) -> Unit,
     onSelectCanvasPattern: (CanvasPattern) -> Unit,
+    onOpenPageSize: () -> Unit,
     onResetZoom: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1197,6 +1221,19 @@ private fun CompactStylePanel(
                     leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Page", style = MaterialTheme.typography.labelSmall) }
                 )
+                if (mode == CanvasMode.PAGE) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenPageSize,
+                        leadingIcon = { Icon(Icons.Rounded.CropSquare, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = {
+                            Text(
+                                "${uiState.document.pageWidth.roundToInt()}×${uiState.document.pageHeight.roundToInt()}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .width(1.dp)
@@ -1278,6 +1315,7 @@ private fun FileExportBottomSheet(
     onDismiss: () -> Unit,
     onSelectCanvasMode: (CanvasMode) -> Unit,
     onSelectCanvasPattern: (CanvasPattern) -> Unit,
+    onOpenPageSize: () -> Unit,
     onResetZoom: () -> Unit,
     actions: FileMenuActions
 ) {
@@ -1337,6 +1375,16 @@ private fun FileExportBottomSheet(
                             label = { Text(pat.displayLabel()) }
                         )
                     }
+                }
+            }
+
+            if (mode == CanvasMode.PAGE) {
+                FileMenuItem(
+                    icon = Icons.Rounded.CropSquare,
+                    title = "Đổi kích thước trang (Độ rộng × Độ dài)",
+                    subtitle = "Hiện tại: ${uiState.document.pageWidth.roundToInt()} × ${uiState.document.pageHeight.roundToInt()} px (A4, A5, Vuông, Tùy chỉnh)"
+                ) {
+                    onOpenPageSize()
                 }
             }
 
@@ -1707,4 +1755,169 @@ private fun CanvasPattern.displayLabel(): String = when (this) {
     CanvasPattern.LINES -> "Lines"
     CanvasPattern.SQUARE -> "Square"
     CanvasPattern.BLANK -> "Blank"
+}
+
+private data class PageSizePreset(val label: String, val width: Float, val height: Float)
+
+private val PAGE_SIZE_PRESETS = listOf(
+    PageSizePreset("A4 Dọc", 824f, 1166f),
+    PageSizePreset("A4 Ngang", 1166f, 824f),
+    PageSizePreset("A5", 584f, 824f),
+    PageSizePreset("Vuông 1:1", 900f, 900f),
+    PageSizePreset("Trang dài", 824f, 1800f),
+    PageSizePreset("9:16", 720f, 1280f)
+)
+
+@Composable
+private fun PageSizeDialog(
+    currentWidth: Float,
+    currentHeight: Float,
+    onDismiss: () -> Unit,
+    onConfirm: (Float, Float) -> Unit
+) {
+    var widthVal by remember(currentWidth) { mutableFloatStateOf(currentWidth.coerceIn(300f, 3200f)) }
+    var heightVal by remember(currentHeight) { mutableFloatStateOf(currentHeight.coerceIn(300f, 4800f)) }
+    var widthText by remember(currentWidth) { mutableStateOf(currentWidth.roundToInt().toString()) }
+    var heightText by remember(currentHeight) { mutableStateOf(currentHeight.roundToInt().toString()) }
+
+    fun applySize(w: Float, h: Float) {
+        val cw = w.coerceIn(300f, 3200f)
+        val ch = h.coerceIn(300f, 4800f)
+        widthVal = cw
+        heightVal = ch
+        widthText = cw.roundToInt().toString()
+        heightText = ch.roundToInt().toString()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Kích thước trang (Page Mode)") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Chọn nhanh mẫu có sẵn:", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PAGE_SIZE_PRESETS.forEach { preset ->
+                        val selected = kotlin.math.abs(widthVal - preset.width) < 4f &&
+                            kotlin.math.abs(heightVal - preset.height) < 4f
+                        FilterChip(
+                            selected = selected,
+                            onClick = { applySize(preset.width, preset.height) },
+                            label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                // Visual aspect-ratio preview + Swap button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    val ratio = (widthVal / heightVal).coerceIn(0.35f, 2.8f)
+                    val previewH = if (ratio >= 1f) (46f / ratio).coerceAtLeast(22f) else 46f
+                    val previewW = (previewH * ratio).coerceAtMost(72f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = previewW.dp, height = previewH.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
+                        )
+                        Text(
+                            text = "${widthVal.roundToInt()} × ${heightVal.roundToInt()} px",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    TextButton(onClick = { applySize(heightVal, widthVal) }) {
+                        Text("⇄ Đảo ngang/dọc")
+                    }
+                }
+
+                // Width input + slider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() }.take(4)
+                            widthText = filtered
+                            filtered.toFloatOrNull()?.let { v ->
+                                widthVal = v.coerceIn(300f, 3200f)
+                            }
+                        },
+                        singleLine = true,
+                        label = { Text("Độ rộng") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() }.take(4)
+                            heightText = filtered
+                            filtered.toFloatOrNull()?.let { v ->
+                                heightVal = v.coerceIn(300f, 4800f)
+                            }
+                        },
+                        singleLine = true,
+                        label = { Text("Độ dài") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Column {
+                    Text("Độ rộng: ${widthVal.roundToInt()} px", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = widthVal,
+                        onValueChange = {
+                            widthVal = it
+                            widthText = it.roundToInt().toString()
+                        },
+                        valueRange = 300f..2400f
+                    )
+                }
+
+                Column {
+                    Text("Độ dài: ${heightVal.roundToInt()} px", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = heightVal,
+                        onValueChange = {
+                            heightVal = it
+                            heightText = it.roundToInt().toString()
+                        },
+                        valueRange = 300f..3600f
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val w = widthText.toFloatOrNull() ?: widthVal
+                    val h = heightText.toFloatOrNull() ?: heightVal
+                    onConfirm(w.coerceIn(300f, 3200f), h.coerceIn(300f, 4800f))
+                }
+            ) { Text("Áp dụng") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Hủy") }
+        }
+    )
 }

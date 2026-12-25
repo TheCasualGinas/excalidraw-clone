@@ -557,4 +557,54 @@ class ExcalidrawAndroidTest {
         assertEquals(9, doc.pageIndexForWorldY(stride * 20f)) // clamped
         assertEquals(0, doc.pageIndexForWorldY(-500f)) // clamped
     }
+
+    @Test
+    fun sPenSideButtonTogglesPenAndEraserWithDebounce() {
+        val vm = SketchViewModel()
+        assertEquals(com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER, vm.uiState.value.gestureSettings.sPenButtonMode)
+        assertEquals(com.excalidraw.android.model.ToolType.PEN, vm.uiState.value.activeTool)
+
+        // First click -> Eraser
+        assertTrue(vm.handleSPenSideButtonClick(nowMs = 1000L))
+        assertEquals(com.excalidraw.android.model.ToolType.ERASER, vm.uiState.value.activeTool)
+
+        // Duplicate event within 220ms debounce -> stays Eraser
+        assertTrue(vm.handleSPenSideButtonClick(nowMs = 1080L))
+        assertEquals(com.excalidraw.android.model.ToolType.ERASER, vm.uiState.value.activeTool)
+
+        // Second click after debounce -> back to Pen
+        assertTrue(vm.handleSPenSideButtonClick(nowMs = 1350L))
+        assertEquals(com.excalidraw.android.model.ToolType.PEN, vm.uiState.value.activeTool)
+
+        // Switch mode to HOLD_ERASER -> click handler returns false (canvas handles hold)
+        vm.updateGestureSettings(
+            vm.uiState.value.gestureSettings.copy(sPenButtonMode = com.excalidraw.android.model.SPenButtonMode.HOLD_ERASER)
+        )
+        assertFalse(vm.handleSPenSideButtonClick(nowMs = 2000L))
+    }
+
+    @Test
+    fun pageSizeCustomizationUpdatesDimensionsAndSupportsUndo() {
+        val vm = SketchViewModel()
+        vm.setCanvasMode(CanvasMode.PAGE)
+        val origW = vm.uiState.value.document.pageWidth
+        val origH = vm.uiState.value.document.pageHeight
+
+        vm.setPageSize(1166f, 1800f)
+        assertEquals(1166f, vm.uiState.value.document.pageWidth, 0.01f)
+        assertEquals(1800f, vm.uiState.value.document.pageHeight, 0.01f)
+
+        // Clamping extreme bounds
+        vm.setPageSize(50f, 99999f)
+        assertEquals(300f, vm.uiState.value.document.pageWidth, 0.01f)
+        assertEquals(4800f, vm.uiState.value.document.pageHeight, 0.01f)
+
+        // Undo restores previous dimensions
+        vm.undo()
+        assertEquals(1166f, vm.uiState.value.document.pageWidth, 0.01f)
+        assertEquals(1800f, vm.uiState.value.document.pageHeight, 0.01f)
+        vm.undo()
+        assertEquals(origW, vm.uiState.value.document.pageWidth, 0.01f)
+        assertEquals(origH, vm.uiState.value.document.pageHeight, 0.01f)
+    }
 }

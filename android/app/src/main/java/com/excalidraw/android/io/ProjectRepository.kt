@@ -238,6 +238,11 @@ class ProjectRepository(private val context: Context) {
         val oneFinger = parseAction(prefs.getString("gesture_one_finger", null), FingerGestureAction.PAN)
         val twoTap = parseAction(prefs.getString("gesture_two_tap", null), FingerGestureAction.UNDO)
         val threeTap = parseAction(prefs.getString("gesture_three_tap", null), FingerGestureAction.REDO)
+        val sPenButton = runCatching {
+            com.excalidraw.android.model.SPenButtonMode.valueOf(
+                prefs.getString("gesture_spen_button_mode", null) ?: ""
+            )
+        }.getOrDefault(com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER)
         val quickShape = prefs.getBoolean("gesture_quick_shape", true)
         val handwriting = prefs.getBoolean("gesture_handwriting_to_text", true)
         val autoHandwriting = prefs.getBoolean("gesture_auto_handwriting", false)
@@ -246,6 +251,7 @@ class ProjectRepository(private val context: Context) {
             oneFingerDrag = oneFinger,
             twoFingerTap = twoTap,
             threeFingerTap = threeTap,
+            sPenButtonMode = sPenButton,
             quickShapeEnabled = quickShape,
             handwritingToTextEnabled = handwriting,
             autoConvertHandwriting = autoHandwriting
@@ -258,6 +264,7 @@ class ProjectRepository(private val context: Context) {
             .putString("gesture_one_finger", settings.oneFingerDrag.name)
             .putString("gesture_two_tap", settings.twoFingerTap.name)
             .putString("gesture_three_tap", settings.threeFingerTap.name)
+            .putString("gesture_spen_button_mode", settings.sPenButtonMode.name)
             .putBoolean("gesture_quick_shape", settings.quickShapeEnabled)
             .putBoolean("gesture_handwriting_to_text", settings.handwritingToTextEnabled)
             .putBoolean("gesture_auto_handwriting", settings.autoConvertHandwriting)

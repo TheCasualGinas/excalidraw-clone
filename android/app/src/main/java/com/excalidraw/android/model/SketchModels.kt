@@ -83,6 +83,13 @@ enum class FingerGestureAction(val label: String) {
     NONE("Tắt (Bỏ qua)")
 }
 
+enum class SPenButtonMode(val label: String) {
+    TOGGLE_PEN_ERASER("Bấm đổi Bút ↔ Tẩy"),
+    HOLD_ERASER("Giữ để Tẩy"),
+    UNDO("Bấm để Undo"),
+    NONE("Tắt")
+}
+
 @Serializable
 enum class TextFontStyle {
     SCRIPT,
@@ -95,6 +102,8 @@ data class GestureSettings(
     val oneFingerDrag: FingerGestureAction = FingerGestureAction.PAN,
     val twoFingerTap: FingerGestureAction = FingerGestureAction.UNDO,
     val threeFingerTap: FingerGestureAction = FingerGestureAction.REDO,
+    /** S Pen side button behavior: defaults to click-to-toggle Pen <-> Eraser. */
+    val sPenButtonMode: SPenButtonMode = SPenButtonMode.TOGGLE_PEN_ERASER,
     /** Procreate-style QuickShape: draw freehand and hold still to snap to Line / Ellipse / Rect / Triangle. */
     val quickShapeEnabled: Boolean = true,
     /** Show 1-tap "Aa -> Chữ" pill after writing strokes to convert Vietnamese/English handwriting to Script text. */

@@ -189,13 +189,20 @@ class SketchViewModel : ViewModel() {
         }
     }
 
-    fun createAndOpenProject(title: String, mode: CanvasMode) {
+    fun createAndOpenProject(
+        title: String,
+        mode: CanvasMode,
+        pageWidth: Float = SketchDocument.DEFAULT_PAGE_WIDTH,
+        pageHeight: Float = SketchDocument.DEFAULT_PAGE_HEIGHT
+    ) {
         val dark = _uiState.value.effectiveDarkTheme
+        val clampedW = pageWidth.coerceIn(300f, 3200f)
+        val clampedH = pageHeight.coerceIn(300f, 4800f)
         val doc = SketchDocument.createNew(
             title = title.trim().ifEmpty { "Bản vẽ mới" },
             canvasMode = mode,
             isDarkTheme = dark
-        )
+        ).copy(pageWidth = clampedW, pageHeight = clampedH)
         openDocumentInEditor(
             doc,
             if (mode == CanvasMode.PAGE) "Đã tạo dự án Page Mode (10 trang)" else "Đã tạo dự án Infinite Mode"
@@ -290,7 +297,13 @@ class SketchViewModel : ViewModel() {
 
     // ==================== Tools & Canvas Mode / Pattern ====================
 
+    private var lastSPenButtonClickMs: Long = 0L
+    private var lastNonEraserTool: ToolType = ToolType.PEN
+
     fun selectTool(tool: ToolType) {
+        if (tool != ToolType.ERASER) {
+            lastNonEraserTool = tool
+        }
         _uiState.update {
             it.copy(
                 activeTool = tool,
@@ -299,9 +312,62 @@ class SketchViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Handles an S Pen side-button press (from MotionEvent or KeyEvent) with 220ms debounce
+     * so Hover + KeyEvent never double-toggle.
+     */
+    fun handleSPenSideButtonClick(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val mode = _uiState.value.gestureSettings.sPenButtonMode
+        if (mode == com.excalidraw.android.model.SPenButtonMode.NONE ||
+            mode == com.excalidraw.android.model.SPenButtonMode.HOLD_ERASER
+        ) {
+            return false
+        }
+        if (nowMs - lastSPenButtonClickMs < 220L) return true
+        lastSPenButtonClickMs = nowMs
+
+        when (mode) {
+            com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER -> {
+                val cur = _uiState.value.activeTool
+                val next = if (cur == ToolType.ERASER) {
+                    if (lastNonEraserTool == ToolType.ERASER) ToolType.PEN else lastNonEraserTool
+                } else {
+                    lastNonEraserTool = cur
+                    ToolType.ERASER
+                }
+                _uiState.update {
+                    it.copy(
+                        activeTool = next,
+                        selectedElementId = null,
+                        statusMessage = if (next == ToolType.ERASER) "S Pen: Tẩy" else "S Pen: Bút"
+                    )
+                }
+            }
+            com.excalidraw.android.model.SPenButtonMode.UNDO -> undo()
+            else -> Unit
+        }
+        return true
+    }
+
     fun setStylusSideButtonEraser(active: Boolean) {
         if (_uiState.value.isStylusSideButtonEraser != active) {
             _uiState.update { it.copy(isStylusSideButtonEraser = active) }
+        }
+    }
+
+    fun setPageSize(width: Float, height: Float) {
+        val clampedW = width.coerceIn(300f, 3200f)
+        val clampedH = height.coerceIn(300f, 4800f)
+        val current = _uiState.value.document
+        if (current.pageWidth == clampedW && current.pageHeight == clampedH) return
+        val nextDoc = current.copy(
+            pageWidth = clampedW,
+            pageHeight = clampedH,
+            updatedAt = System.currentTimeMillis()
+        )
+        commitDocumentMutation(nextDoc)
+        _uiState.update {
+            it.copy(statusMessage = "Kích thước trang: ${clampedW.toInt()} × ${clampedH.toInt()}")
         }
     }
 

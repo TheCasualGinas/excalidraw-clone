@@ -67,6 +67,7 @@ class SketchCanvasView(
     var onTextRequested: ((Float, Float, SketchElement.Text?) -> Unit)? = null
     var onViewportChanged: ((ViewportState) -> Unit)? = null
     var onStylusSideButtonEraserChanged: ((Boolean) -> Unit)? = null
+    var onStylusSideButtonClicked: (() -> Unit)? = null
     var onActiveLayerBlocked: ((String) -> Unit)? = null
     var onFingerGestureTriggered: ((FingerGestureAction) -> Unit)? = null
     var onActivePageChanged: ((Int) -> Unit)? = null
@@ -85,6 +86,7 @@ class SketchCanvasView(
 
     private var interaction = Interaction.NONE
     private var isSideButtonEraserActive = false
+    private var wasStylusButtonPressed = false
     private var lastStylusTimestampMs: Long = 0L
 
     private val liveFreeDrawPoints = ArrayList<SketchPoint>(256)
@@ -234,8 +236,11 @@ class SketchCanvasView(
         selectedElementId: String?,
         viewport: ViewportState
     ) {
+        val pageSizeChanged = document.canvasMode == CanvasMode.PAGE &&
+            (this.document.pageWidth != document.pageWidth || this.document.pageHeight != document.pageHeight)
         val switchedToPage = (this.document.canvasMode != CanvasMode.PAGE && document.canvasMode == CanvasMode.PAGE) ||
-            (document.canvasMode == CanvasMode.PAGE && this.document.id != document.id)
+            (document.canvasMode == CanvasMode.PAGE && this.document.id != document.id) ||
+            pageSizeChanged
         val docChanged = this.document != document
         val vpChanged = this.viewport != viewport && interaction != Interaction.PAN_ZOOM
         this.document = document
@@ -284,12 +289,32 @@ class SketchCanvasView(
         cacheManager.recycleBitmaps()
     }
 
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val toolType = if (event.pointerCount > 0) event.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
+        if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_BUTTON_PRESS -> {
+                    lastStylusTimestampMs = SystemClock.uptimeMillis()
+                    processStylusSideButton(isPressed = true)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    processStylusSideButton(isPressed = false)
+                    invalidate()
+                    return true
+                }
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
     override fun onHoverEvent(event: MotionEvent): Boolean {
         val toolType = if (event.pointerCount > 0) event.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
         if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
             lastStylusTimestampMs = SystemClock.uptimeMillis()
             val sidePressed = isStylusSideButtonPressed(event) || toolType == MotionEvent.TOOL_TYPE_ERASER
-            updateSideButtonState(sidePressed)
+            processStylusSideButton(sidePressed)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
@@ -303,6 +328,8 @@ class SketchCanvasView(
 
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     hoverVisible = false
+                    wasStylusButtonPressed = false
+                    updateSideButtonState(false)
                     invalidate()
                     return true
                 }
@@ -458,10 +485,10 @@ class SketchCanvasView(
         }
 
         // ==================== Stylus (or Finger when configured to Draw/Erase) ====================
-        val sideButtonEraser = isStylus && (
+        val rawStylusSidePressed = isStylus && (
             isStylusSideButtonPressed(event) || primaryToolType == MotionEvent.TOOL_TYPE_ERASER
             )
-        updateSideButtonState(sideButtonEraser)
+        val sideButtonEraser = if (isStylus) processStylusSideButton(rawStylusSidePressed) else false
         val fingerForcedEraser = !isStylus && gestureSettings.stylusPriority &&
             gestureSettings.oneFingerDrag == FingerGestureAction.ERASER
         val effectiveTool = when {
@@ -1146,7 +1173,38 @@ class SketchCanvasView(
     private fun isStylusSideButtonPressed(event: MotionEvent): Boolean {
         val buttons = event.buttonState
         return (buttons and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ||
-            (buttons and MotionEvent.BUTTON_STYLUS_SECONDARY) != 0
+            (buttons and MotionEvent.BUTTON_STYLUS_SECONDARY) != 0 ||
+            (buttons and MotionEvent.BUTTON_SECONDARY) != 0
+    }
+
+    /**
+     * Processes the S Pen side button state according to [GestureSettings.sPenButtonMode].
+     * Returns true ONLY when the button should actively override the tool as Hold-Eraser.
+     */
+    private fun processStylusSideButton(isPressed: Boolean): Boolean {
+        val prev = wasStylusButtonPressed
+        wasStylusButtonPressed = isPressed
+        return when (gestureSettings.sPenButtonMode) {
+            com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER,
+            com.excalidraw.android.model.SPenButtonMode.UNDO -> {
+                updateSideButtonState(false)
+                if (!prev && isPressed) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onStylusSideButtonClicked?.invoke()
+                }
+                false
+            }
+
+            com.excalidraw.android.model.SPenButtonMode.HOLD_ERASER -> {
+                updateSideButtonState(isPressed)
+                isPressed
+            }
+
+            com.excalidraw.android.model.SPenButtonMode.NONE -> {
+                updateSideButtonState(false)
+                false
+            }
+        }
     }
 
     private fun updateSideButtonState(active: Boolean) {

@@ -143,6 +143,28 @@ fun SettingsBottomSheet(
             // 3. Stylus Priority & Customizable Finger Gestures
             Text("Thao tác Bút S Pen & Ngón tay", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
 
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Nút bên hông bút S Pen",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.excalidraw.android.model.SPenButtonMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = gestureSettings.sPenButtonMode == mode,
+                            onClick = { onUpdateGestures(gestureSettings.copy(sPenButtonMode = mode)) },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
             SettingSwitchRow(
                 title = "Ưu tiên bút S Pen (mặc định dùng bút)",
                 subtitle = "Bút luôn vẽ/tẩy; ngón tay thực hiện các cử chỉ tùy chỉnh bên dưới",

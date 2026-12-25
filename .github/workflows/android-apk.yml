@@ -70,20 +70,13 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Page Mode cuộn dọc như PDF**:
-            - Hiển thị liên tục tất cả các trang xếp dọc (10 trang mặc định + nút thêm trang); chạm viết trực tiếp lên bất kỳ trang nào đang hiển thị.
-            - **1 ngón kéo** = cuộn dọc mượt giữa các trang (khóa lệch ngang); **2 ngón** = pan tự do & phóng to/thu nhỏ.
-          - **Luôn Full Screen né punch-hole & Chế độ ẩn toàn bộ UI**:
-            - Luôn ẩn thanh trạng thái điện thoại và tự né camera đục lỗ (punch-hole) ở cạnh trên.
-            - Bấm nút **Toàn màn hình** để ẩn sạch toàn bộ UI viết vẽ thoải mái — chỉ giữ đúng **2 nút chuyển Bút ↔ Tẩy** gọn ở góc dưới phải.
-          - **Lưu trữ thay vì xóa hẳn (Archive / Soft Delete)**:
-            - Xóa dự án ở Menu ngoài sẽ chuyển vào tab **Lưu trữ** (không mất file); hỗ trợ **Khôi phục** bất cứ lúc nào hoặc xóa vĩnh viễn khi xác nhận trong tab Lưu trữ.
-          - **Tự sửa hình thông minh kiểu Procreate (QuickShape)**:
-            - Vẽ bằng bút rồi **giữ yên đầu bút ~0.4s** để tự nắn thành **Đường thẳng**, **Hình elip**, **Hình chữ nhật**, **Hình tam giác** giữ nguyên dáng vừa vẽ.
-            - **Giữ thêm ~0.5s** (hoặc chạm thêm 1 ngón tay khi đang giữ bút) để khóa tỉ lệ đều: **Elip → Hình tròn**, **Chữ nhật → Hình vuông**, **Tam giác đều**, **Đường thẳng khóa góc 15°**; kéo trước khi nhấc bút để chỉnh kích thước trực tiếp.
-          - **Nhận diện chữ viết tay Tiếng Việt + Tiếng Anh → 1 dòng Text font Script (Offline)**:
-            - Tích hợp **ML Kit Digital Ink** (model \`vi\` chạy 100% offline sau khi tải ~20 MB một lần) + font viết tay Việt hóa chuẩn (**Mali**).
-            - Nút nổi **\`Aa → Chữ\`** ngay phía trên thanh công cụ dưới + tùy chọn **Tự động đổi chữ sau khi ngừng viết** trong Cài đặt (bấm Undo để quay lại nét gốc).
+          - **Bấm nút trên S Pen để đổi nhanh Bút ↔ Tẩy**:
+            - Đưa đầu bút lại gần màn hình (~1–2 cm) hoặc chạm màn hình rồi **bấm 1 cái** nút cạnh S Pen để chuyển đổi qua lại giữa **Bút ↔ Tẩy** (có rung nhẹ xác nhận; bắt đầy đủ cả \`BUTTON_STYLUS_PRIMARY/SECONDARY\`, \`BUTTON_SECONDARY\` và \`KEYCODE_STYLUS_BUTTON\` trên ROM AOSP / Evolution X 16).
+            - Có thể đổi hành động nút S Pen trong **Cài đặt** (*Bấm đổi Bút ↔ Tẩy* / *Giữ để Tẩy* / *Bấm để Undo* / *Tắt*).
+          - **Đổi độ rộng & độ dài trang (Page Mode)**:
+            - Mở **Menu (\`☰\`) → Đổi kích thước trang** hoặc bấm trực tiếp chip kích thước (VD: \`824×1166\`) trong bảng chọn bút/trang.
+            - Hỗ trợ chọn nhanh mẫu có sẵn (**A4 Dọc, A4 Ngang, A5, Vuông 1:1, Trang dài, 9:16**), nhập số / kéo thanh trượt độ rộng & độ dài tùy ý, và nút **⇄ Đảo ngang/dọc**.
+          - **Giữ nguyên toàn bộ tính năng v0.4.0**: Page Mode cuộn dọc như PDF (1 ngón cuộn dọc, 2 ngón pan/zoom tự do), luôn Full Screen né punch-hole & chế độ ẩn UI chỉ hiện 2 nút Bút/Tẩy, Lưu trữ dự án (Archive), QuickShape tự sửa hình kiểu Procreate, và Nhận diện chữ viết tay Anh + Việt offline (font Mali).
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).
