@@ -358,7 +358,7 @@ object ExportEngine {
                     sb.append(
                         String.format(
                             Locale.US,
-                            "    <text x=\"%.2f\" y=\"%.2f\" font-family=\"Virgil, cursive, sans-serif\" font-size=\"%.1f\" fill=\"%s\" opacity=\"%.3f\">%s</text>\n",
+                            "    <text x=\"%.2f\" y=\"%.2f\" font-family=\"Mali, Virgil, cursive, sans-serif\" font-size=\"%.1f\" fill=\"%s\" opacity=\"%.3f\">%s</text>\n",
                             el.x, ty, el.fontSize, strokeHex, opacity, escapeXml(line)
                         )
                     )

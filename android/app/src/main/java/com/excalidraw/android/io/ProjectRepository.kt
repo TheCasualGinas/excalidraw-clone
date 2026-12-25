@@ -42,6 +42,14 @@ class ProjectRepository(private val context: Context) {
 
     private fun projectFile(id: String): File = File(projectsDir, "proj_$id.excalidrawproj.json")
 
+    private val archiveDir: File
+        get() = File(projectsDir, "archive").apply { mkdirs() }
+
+    private val archiveIndexFile: File
+        get() = File(archiveDir, "archive_index.json")
+
+    private fun archivedProjectFile(id: String): File = File(archiveDir, "proj_$id.excalidrawproj.json")
+
     // ==================== Multi-Project Persistence ====================
 
     fun migrateLegacyAutoSaveIfNeeded() {
@@ -112,14 +120,83 @@ class ProjectRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    fun deleteProject(projectId: String) {
+    /**
+     * Soft-delete: moves the project file into `projects/archive/` instead of deleting it.
+     * The drawing can be restored later from the Archived tab.
+     */
+    fun archiveProject(projectId: String) {
         runCatching {
-            projectFile(projectId).delete()
+            val src = projectFile(projectId)
+            if (!src.exists()) return
+            val summary = listProjects().find { it.id == projectId }
+                ?: ExcalidrawCodec.importFromJson(src.readText(Charsets.UTF_8)).toSummary()
+            val dst = archivedProjectFile(projectId)
+            if (!src.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+            }
+            val archivedList = listArchivedProjects().filterNot { it.id == projectId }
+            writeArchiveIndex(
+                (listOf(summary.copy(archivedAt = System.currentTimeMillis())) + archivedList)
+                    .sortedByDescending { it.archivedAt }
+            )
             val remaining = listProjects().filterNot { it.id == projectId }
             writeIndex(remaining)
             if (getLastOpenedProjectId() == projectId) {
                 setLastOpenedProjectId(remaining.firstOrNull()?.id)
             }
+        }
+    }
+
+    /** Kept for backward compatibility: "delete" from the main list now archives. */
+    fun deleteProject(projectId: String) = archiveProject(projectId)
+
+    fun listArchivedProjects(): List<ProjectSummary> {
+        val cached = runCatching {
+            if (archiveIndexFile.exists()) {
+                json.decodeFromString<List<ProjectSummary>>(archiveIndexFile.readText(Charsets.UTF_8))
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (cached != null) {
+            val valid = cached.filter { archivedProjectFile(it.id).exists() }
+            if (valid.size != cached.size) writeArchiveIndex(valid)
+            return valid.sortedByDescending { it.archivedAt }
+        }
+        val scanned = archiveDir.listFiles { f ->
+            f.isFile && f.name.startsWith("proj_") && f.name.endsWith(".excalidrawproj.json")
+        }.orEmpty().mapNotNull { f ->
+            runCatching {
+                ExcalidrawCodec.importFromJson(f.readText(Charsets.UTF_8))
+                    .toSummary().copy(archivedAt = f.lastModified())
+            }.getOrNull()
+        }.sortedByDescending { it.archivedAt }
+        writeArchiveIndex(scanned)
+        return scanned
+    }
+
+    fun restoreArchivedProject(projectId: String) {
+        runCatching {
+            val src = archivedProjectFile(projectId)
+            if (!src.exists()) return
+            val dst = projectFile(projectId)
+            if (!src.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+            }
+            writeArchiveIndex(listArchivedProjects().filterNot { it.id == projectId })
+            val doc = loadProject(projectId) ?: return
+            val restored = doc.toSummary().copy(updatedAt = System.currentTimeMillis())
+            val current = listProjects().filterNot { it.id == projectId }
+            writeIndex((listOf(restored) + current).sortedByDescending { it.updatedAt })
+        }
+    }
+
+    fun deleteArchivedProjectPermanently(projectId: String) {
+        runCatching {
+            archivedProjectFile(projectId).delete()
+            writeArchiveIndex(listArchivedProjects().filterNot { it.id == projectId })
         }
     }
 
@@ -134,6 +211,14 @@ class ProjectRepository(private val context: Context) {
             val tmp = File(projectsDir, "projects_index.tmp")
             tmp.writeText(json.encodeToString(list), Charsets.UTF_8)
             tmp.renameTo(indexFile)
+        }
+    }
+
+    private fun writeArchiveIndex(list: List<ProjectSummary>) {
+        runCatching {
+            val tmp = File(archiveDir, "archive_index.tmp")
+            tmp.writeText(json.encodeToString(list), Charsets.UTF_8)
+            tmp.renameTo(archiveIndexFile)
         }
     }
 
@@ -153,11 +238,17 @@ class ProjectRepository(private val context: Context) {
         val oneFinger = parseAction(prefs.getString("gesture_one_finger", null), FingerGestureAction.PAN)
         val twoTap = parseAction(prefs.getString("gesture_two_tap", null), FingerGestureAction.UNDO)
         val threeTap = parseAction(prefs.getString("gesture_three_tap", null), FingerGestureAction.REDO)
+        val quickShape = prefs.getBoolean("gesture_quick_shape", true)
+        val handwriting = prefs.getBoolean("gesture_handwriting_to_text", true)
+        val autoHandwriting = prefs.getBoolean("gesture_auto_handwriting", false)
         return GestureSettings(
             stylusPriority = stylusPriority,
             oneFingerDrag = oneFinger,
             twoFingerTap = twoTap,
-            threeFingerTap = threeTap
+            threeFingerTap = threeTap,
+            quickShapeEnabled = quickShape,
+            handwritingToTextEnabled = handwriting,
+            autoConvertHandwriting = autoHandwriting
         )
     }
 
@@ -167,6 +258,9 @@ class ProjectRepository(private val context: Context) {
             .putString("gesture_one_finger", settings.oneFingerDrag.name)
             .putString("gesture_two_tap", settings.twoFingerTap.name)
             .putString("gesture_three_tap", settings.threeFingerTap.name)
+            .putBoolean("gesture_quick_shape", settings.quickShapeEnabled)
+            .putBoolean("gesture_handwriting_to_text", settings.handwritingToTextEnabled)
+            .putBoolean("gesture_auto_handwriting", settings.autoConvertHandwriting)
             .apply()
     }
 

@@ -435,4 +435,126 @@ class ExcalidrawAndroidTest {
         assertTrue(com.excalidraw.android.spen.SPenEventParser.isPenDetached("SW_PEN_INSERTED", "00000001", invertPolarity = true))
         assertFalse(com.excalidraw.android.spen.SPenEventParser.isPenDetached("SYN_REPORT", "00000000", invertPolarity = false))
     }
+
+    @Test
+    fun quickShapeRecognizesLineEllipseRectangleTriangleAndRegularizesOnHold() {
+        // 1. Hand-drawn slightly wobbly line -> Line, regularized snaps to horizontal (0 deg)
+        val linePts = (0..20).map { i ->
+            SketchPoint(100f + i * 10f, 50f + if (i % 2 == 0) 1.5f else -1.5f, 0.5f)
+        }
+        val lineRes = com.excalidraw.android.canvas.QuickShapeRecognizer.recognize(linePts)
+        assertTrue(lineRes is com.excalidraw.android.canvas.QuickShapeResult.Line)
+        val regLine = (lineRes as com.excalidraw.android.canvas.QuickShapeResult.Line).regularized()
+        assertTrue(regLine.isRegular)
+        assertEquals(regLine.startY, regLine.endY, 1.0f)
+
+        // 2. Hand-drawn oval (200x120) -> Ellipse, regularized -> perfect Circle (160x160)
+        val ovalPts = (0..48).map { i ->
+            val a = (i.toDouble() / 48.0) * 2.0 * Math.PI
+            SketchPoint((200.0 + 100.0 * Math.cos(a)).toFloat(), (200.0 + 60.0 * Math.sin(a)).toFloat(), 0.5f)
+        }
+        val ovalRes = com.excalidraw.android.canvas.QuickShapeRecognizer.recognize(ovalPts)
+        assertTrue(ovalRes is com.excalidraw.android.canvas.QuickShapeResult.Shape)
+        val ovalShape = ovalRes as com.excalidraw.android.canvas.QuickShapeResult.Shape
+        assertEquals(ShapeKind.ELLIPSE, ovalShape.kind)
+        assertFalse(ovalShape.isRegular)
+        val circle = ovalShape.regularized()
+        assertTrue(circle.isRegular)
+        assertEquals(circle.width, circle.height, 0.5f)
+
+        // 3. Hand-drawn rectangle (220x120) -> Rectangle, regularized -> perfect Square
+        val rectPts = mutableListOf<SketchPoint>()
+        for (i in 0..10) rectPts.add(SketchPoint(0f + i * 22f, 0f, 0.5f))
+        for (i in 1..10) rectPts.add(SketchPoint(220f, 0f + i * 12f, 0.5f))
+        for (i in 1..10) rectPts.add(SketchPoint(220f - i * 22f, 120f, 0.5f))
+        for (i in 1..10) rectPts.add(SketchPoint(0f, 120f - i * 12f, 0.5f))
+        val rectRes = com.excalidraw.android.canvas.QuickShapeRecognizer.recognize(rectPts)
+        assertTrue(rectRes is com.excalidraw.android.canvas.QuickShapeResult.Shape)
+        val rectShape = rectRes as com.excalidraw.android.canvas.QuickShapeResult.Shape
+        assertEquals(ShapeKind.RECTANGLE, rectShape.kind)
+        val square = rectShape.regularized()
+        assertTrue(square.isRegular)
+        assertEquals(square.width, square.height, 0.5f)
+
+        // 4. Hand-drawn upright triangle -> Triangle, regularized -> equilateral
+        val triPts = mutableListOf<SketchPoint>()
+        for (i in 0..10) triPts.add(SketchPoint(100f + i * 10f, 0f + i * 16f, 0.5f))
+        for (i in 1..10) triPts.add(SketchPoint(200f - i * 20f, 160f, 0.5f))
+        for (i in 1..10) triPts.add(SketchPoint(0f + i * 10f, 160f - i * 16f, 0.5f))
+        val triRes = com.excalidraw.android.canvas.QuickShapeRecognizer.recognize(triPts)
+        assertTrue(triRes is com.excalidraw.android.canvas.QuickShapeResult.Shape)
+        val triShape = triRes as com.excalidraw.android.canvas.QuickShapeResult.Shape
+        assertEquals(ShapeKind.TRIANGLE, triShape.kind)
+        val eqTri = triShape.regularized()
+        assertEquals(eqTri.width * 0.866f, eqTri.height, 1.0f)
+    }
+
+    @Test
+    fun handwritingTextConverterNormalizesSingleLineAndUndoRestoresStrokes() {
+        assertEquals(
+            "Họp team review API",
+            com.excalidraw.android.io.HandwritingTextConverter.normalizeSingleLine("  Họp team\nreview   API ")
+        )
+
+        val vm = SketchViewModel()
+        val s1 = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(20f, 100f), SketchPoint(60f, 140f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val s2 = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(75f, 105f), SketchPoint(120f, 142f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val farStroke = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(20f, 600f), SketchPoint(80f, 640f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+
+        assertTrue(com.excalidraw.android.io.HandwritingTextConverter.belongsToSameLineCluster(listOf(s1), s2))
+        assertFalse(com.excalidraw.android.io.HandwritingTextConverter.belongsToSameLineCluster(listOf(s1, s2), farStroke))
+
+        vm.addElementToActiveLayer(s1)
+        vm.addElementToActiveLayer(s2)
+        assertEquals(listOf(s1.id, s2.id), vm.uiState.value.pendingHandwritingStrokeIds)
+
+        val textEl = com.excalidraw.android.io.HandwritingTextConverter.buildTextElement(
+            strokes = listOf(s1, s2),
+            recognizedText = "Xin chào\nAndroid"
+        ) { t, size -> (t.length * size * 0.6f) to (size * 1.25f) }!!
+        assertEquals("Xin chào Android", textEl.text)
+        assertEquals(com.excalidraw.android.model.TextFontStyle.SCRIPT, textEl.fontStyle)
+
+        vm.replaceElementsWithText(setOf(s1.id, s2.id), textEl)
+        assertEquals(1, vm.uiState.value.document.activeLayer.elements.size)
+        assertTrue(vm.uiState.value.document.activeLayer.elements.first() is SketchElement.Text)
+        assertTrue(vm.uiState.value.pendingHandwritingStrokeIds.isEmpty())
+
+        // Single Undo must restore both original handwritten strokes
+        vm.undo()
+        assertEquals(2, vm.uiState.value.document.activeLayer.elements.size)
+        assertTrue(vm.uiState.value.document.activeLayer.elements.all { it is SketchElement.FreeDraw })
+    }
+
+    @Test
+    fun verticalPdfPageLayoutMapsWorldYToPageIndexAccurately() {
+        val doc = SketchDocument.createNew(
+            title = "PDF Notes",
+            canvasMode = CanvasMode.PAGE,
+            isDarkTheme = false
+        )
+        assertEquals(10, doc.pageCount)
+        assertEquals(0f, doc.pageTopY(0), 0.01f)
+        val stride = doc.pageHeight + SketchDocument.PAGE_VERTICAL_GAP
+        assertEquals(stride, doc.pageTopY(1), 0.01f)
+        assertEquals(stride * 9f, doc.pageTopY(9), 0.01f)
+
+        assertEquals(0, doc.pageIndexForWorldY(100f))
+        assertEquals(1, doc.pageIndexForWorldY(stride + 200f))
+        assertEquals(9, doc.pageIndexForWorldY(stride * 9f + 500f))
+        assertEquals(9, doc.pageIndexForWorldY(stride * 20f)) // clamped
+        assertEquals(0, doc.pageIndexForWorldY(-500f)) // clamped
+    }
 }

@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -65,6 +67,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -142,7 +145,8 @@ data class FileMenuActions(
     val onDownloadUpdate: (ReleaseUpdateInfo) -> Unit,
     val onInstallUpdate: (String) -> Unit,
     val onClearActiveLayer: () -> Unit,
-    val onResetZoom: () -> Unit
+    val onResetZoom: () -> Unit,
+    val onConvertHandwriting: () -> Unit = {}
 )
 
 @Composable
@@ -210,6 +214,7 @@ fun SketchScreen(
                             else -> Unit
                         }
                     }
+                    onActivePageChanged = { pageIdx -> viewModel.goToPage(pageIdx) }
                     canvasViewRef = this
                 }
             },
@@ -248,9 +253,21 @@ fun SketchScreen(
                 onOpenFileMenu = { showFileMenu = true },
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
-                onPrevPage = { viewModel.prevPage() },
-                onNextPage = { viewModel.nextPage() },
-                onAddPage = { viewModel.addPage() },
+                onPrevPage = {
+                    val target = (uiState.document.currentPageIndex - 1).coerceAtLeast(0)
+                    viewModel.prevPage()
+                    canvasViewRef?.computeViewportForPage(target)?.let { viewModel.updateViewport(it) }
+                },
+                onNextPage = {
+                    val target = (uiState.document.currentPageIndex + 1).coerceAtMost(uiState.document.pageCount - 1)
+                    viewModel.nextPage()
+                    canvasViewRef?.computeViewportForPage(target)?.let { viewModel.updateViewport(it) }
+                },
+                onAddPage = {
+                    val newIdx = uiState.document.pageCount
+                    viewModel.addPage()
+                    canvasViewRef?.computeViewportForPage(newIdx)?.let { viewModel.updateViewport(it) }
+                },
                 onToggleImmersive = {
                     showStylePanel = false
                     viewModel.toggleImmersiveMode()
@@ -258,31 +275,107 @@ fun SketchScreen(
             )
         }
 
-        // Exit button in Zen / Immersive Fullscreen mode
+        // Distraction-free Zen Drawing Mode: hide ALL UI, show ONLY Pen <-> Eraser toggle + subtle Exit button
         AnimatedVisibility(
             visible = uiState.isImmersiveMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
                 .padding(10.dp)
         ) {
             Surface(
                 onClick = { viewModel.toggleImmersiveMode() },
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 2.dp
+                shadowElevation = 2.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FullscreenExit,
-                    contentDescription = "Thoát toàn màn hình",
+                    contentDescription = "Hiện lại giao diện",
                     modifier = Modifier
                         .padding(8.dp)
-                        .size(20.dp),
+                        .size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurface
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isImmersiveMode,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 14.dp, vertical = 16.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shadowElevation = 5.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val penSelected = uiState.activeTool == ToolType.PEN
+                    val eraserSelected = uiState.activeTool == ToolType.ERASER
+
+                    Surface(
+                        onClick = { viewModel.selectTool(ToolType.PEN) },
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (penSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        contentColor = if (penSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Bút",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (penSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Bút",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (penSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { viewModel.selectTool(ToolType.ERASER) },
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (eraserSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        contentColor = if (eraserSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixOff,
+                                contentDescription = "Tẩy",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (eraserSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Tẩy",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (eraserSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -363,14 +456,76 @@ fun SketchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Floating Layers button positioned right above the right side of the bottom tool dock
+                // Floating Action Row above bottom tool dock: [Aa -> Chữ] (when handwriting strokes exist) + [Layers]
                 if (!showStylePanel) {
+                    val showHandwritingPill = uiState.gestureSettings.handwritingToTextEnabled &&
+                        (uiState.pendingHandwritingStrokeIds.isNotEmpty() || uiState.isRecognizingHandwriting)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 2.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.End
+                            .padding(horizontal = 2.dp, vertical = 0.dp)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (showHandwritingPill) {
+                            Surface(
+                                onClick = {
+                                    if (!uiState.isRecognizingHandwriting) {
+                                        fileActions.onConvertHandwriting()
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                shadowElevation = 4.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (uiState.isRecognizingHandwriting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Đang đọc chữ...",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoFixHigh,
+                                            contentDescription = "Chuyển nét viết tay sang chữ Script",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "Aa → Chữ",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Ẩn nút chuyển chữ",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { viewModel.clearPendingHandwriting() }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Surface(
                             onClick = { showLayersSheet = true },
                             shape = RoundedCornerShape(16.dp),

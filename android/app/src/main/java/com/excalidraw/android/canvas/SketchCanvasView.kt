@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import com.excalidraw.android.model.CanvasMode
@@ -66,10 +69,12 @@ class SketchCanvasView(
     var onStylusSideButtonEraserChanged: ((Boolean) -> Unit)? = null
     var onActiveLayerBlocked: ((String) -> Unit)? = null
     var onFingerGestureTriggered: ((FingerGestureAction) -> Unit)? = null
+    var onActivePageChanged: ((Int) -> Unit)? = null
 
     private enum class Interaction {
         NONE,
         DRAW_PEN,
+        QUICK_SHAPE_EDIT,
         DRAW_SHAPE,
         DRAW_LINEAR,
         ERASE,
@@ -87,6 +92,42 @@ class SketchCanvasView(
     private var liveLinearPreview: SketchElement.Linear? = null
     private var dragStartWorldX = 0f
     private var dragStartWorldY = 0f
+
+    // Procreate-style QuickShape hold-to-snap state
+    private var quickShapeBase: QuickShapeResult? = null
+    private var quickShapeCurrent: QuickShapeResult? = null
+    private var quickShapeHoldAnchorScreenX = 0f
+    private var quickShapeHoldAnchorScreenY = 0f
+    private var quickShapeDragOriginWorldX = 0f
+    private var quickShapeDragOriginWorldY = 0f
+    private val holdSlopPx: Float = 12f * resources.displayMetrics.density
+
+    private val quickShapeSnapRunnable = Runnable {
+        if (interaction != Interaction.DRAW_PEN || !gestureSettings.quickShapeEnabled) return@Runnable
+        val recognized = QuickShapeRecognizer.recognize(liveFreeDrawPoints) ?: return@Runnable
+        quickShapeBase = recognized
+        quickShapeCurrent = recognized
+        val lastPt = liveFreeDrawPoints.lastOrNull()
+        quickShapeDragOriginWorldX = lastPt?.x ?: viewport.screenToWorldX(quickShapeHoldAnchorScreenX)
+        quickShapeDragOriginWorldY = lastPt?.y ?: screenToPageLocalY(quickShapeHoldAnchorScreenY)
+        liveFreeDrawPoints.clear()
+        interaction = Interaction.QUICK_SHAPE_EDIT
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        postDelayed(quickShapeRegularizeRunnable, 480L)
+        invalidate()
+    }
+
+    private val quickShapeRegularizeRunnable = Runnable {
+        if (interaction != Interaction.QUICK_SHAPE_EDIT) return@Runnable
+        val cur = quickShapeCurrent ?: return@Runnable
+        if (!cur.isRegular) {
+            val reg = cur.regularized()
+            quickShapeCurrent = reg
+            quickShapeBase = reg
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            invalidate()
+        }
+    }
 
     private var lastEraseWorldX = 0f
     private var lastEraseWorldY = 0f
@@ -127,28 +168,56 @@ class SketchCanvasView(
         strokeWidth = 3f
         pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
     }
+    private val quickShapeBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xE622252A.toInt()
+    }
+    private val quickShapeBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFFFFFFFF.toInt()
+        textSize = 12.5f * resources.displayMetrics.scaledDensity
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val badgeRect = RectF()
 
     init {
         isFocusable = true
         isFocusableInTouchMode = true
     }
 
+    private fun activePageTopY(): Float = document.pageTopY(document.currentPageIndex)
+
+    private fun screenToPageLocalY(screenY: Float): Float =
+        viewport.screenToWorldY(screenY) - activePageTopY()
+
+    private fun pageLocalToScreenY(localY: Float): Float =
+        viewport.worldToScreenY(localY + activePageTopY())
+
     fun getWorldCenter(): Pair<Float, Float> {
         val w = if (width > 0) width.toFloat() else 1080f
         val h = if (height > 0) height.toFloat() else 1920f
-        return viewport.screenToWorldX(w * 0.5f) to viewport.screenToWorldY(h * 0.5f)
+        return viewport.screenToWorldX(w * 0.5f) to screenToPageLocalY(h * 0.5f)
     }
 
-    fun computeFitPageViewport(): ViewportState {
+    fun computeFitPageViewport(pageIndex: Int = document.currentPageIndex): ViewportState {
         if (width <= 0 || height <= 0) return ViewportState()
-        val padX = width * 0.05f
-        val padY = height * 0.13f
+        val padX = width * 0.04f
+        val padTop = height * 0.09f
         val availW = max(100f, width - padX * 2f)
-        val availH = max(100f, height - padY * 2f)
-        val zoom = min(availW / document.pageWidth, availH / document.pageHeight)
+        // Fit nicely to screen width so PDF pages scroll vertically with generous writing room
+        val zoom = (availW / document.pageWidth)
             .coerceIn(ViewportState.MIN_ZOOM, ViewportState.MAX_ZOOM)
         val ox = (width - document.pageWidth * zoom) * 0.5f
-        val oy = (height - document.pageHeight * zoom) * 0.5f
+        val oy = padTop - document.pageTopY(pageIndex) * zoom
+        return ViewportState(ox, oy, zoom)
+    }
+
+    fun computeViewportForPage(pageIndex: Int): ViewportState {
+        if (width <= 0 || height <= 0) return viewport
+        val padTop = height * 0.09f
+        val zoom = viewport.zoom.coerceIn(ViewportState.MIN_ZOOM, ViewportState.MAX_ZOOM)
+        val ox = (width - document.pageWidth * zoom) * 0.5f
+        val oy = padTop - document.pageTopY(pageIndex) * zoom
         return ViewportState(ox, oy, zoom)
     }
 
@@ -209,6 +278,8 @@ class SketchCanvasView(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(quickShapeSnapRunnable)
+        removeCallbacks(quickShapeRegularizeRunnable)
         super.onDetachedFromWindow()
         cacheManager.recycleBitmaps()
     }
@@ -401,8 +472,25 @@ class SketchCanvasView(
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+
+                // In vertical PDF Page Mode, touching/writing on another visible page activates it immediately
+                if (document.canvasMode == CanvasMode.PAGE && document.pages.isNotEmpty()) {
+                    val rawWorldY = viewport.screenToWorldY(event.y)
+                    val touchedPage = document.pageIndexForWorldY(rawWorldY)
+                    if (touchedPage != document.currentPageIndex && touchedPage in document.pages.indices) {
+                        val targetPage = document.pages[touchedPage]
+                        document = document.copy(
+                            currentPageIndex = touchedPage,
+                            layers = targetPage.layers,
+                            activeLayerId = targetPage.effectiveActiveLayerId
+                        )
+                        cacheManager.syncCaches(document, viewport, pendingEraseIds, deferForViewportGesture = false)
+                        onActivePageChanged?.invoke(touchedPage)
+                    }
+                }
+
                 val wx = viewport.screenToWorldX(event.x)
-                val wy = viewport.screenToWorldY(event.y)
+                val wy = screenToPageLocalY(event.y)
                 val pressure = extractPressure(event, isStylus)
 
                 if (effectiveTool == ToolType.SELECT) {
@@ -424,7 +512,13 @@ class SketchCanvasView(
                     ToolType.PEN -> {
                         interaction = Interaction.DRAW_PEN
                         liveFreeDrawPoints.clear()
+                        clearQuickShape()
                         liveFreeDrawPoints.add(SketchPoint(wx, wy, pressure))
+                        quickShapeHoldAnchorScreenX = event.x
+                        quickShapeHoldAnchorScreenY = event.y
+                        if (gestureSettings.quickShapeEnabled) {
+                            postDelayed(quickShapeSnapRunnable, 420L)
+                        }
                         invalidate()
                     }
 
@@ -488,16 +582,33 @@ class SketchCanvasView(
                 return true
             }
 
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Procreate 1-finger lock: touching a finger while holding a snapped QuickShape with S Pen immediately locks Circle/Square/15° Line
+                if (interaction == Interaction.QUICK_SHAPE_EDIT) {
+                    val cur = quickShapeCurrent
+                    if (cur != null && !cur.isRegular) {
+                        removeCallbacks(quickShapeRegularizeRunnable)
+                        val reg = cur.regularized()
+                        quickShapeCurrent = reg
+                        quickShapeBase = reg
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        invalidate()
+                    }
+                    return true
+                }
+            }
+
             MotionEvent.ACTION_MOVE -> {
                 when (interaction) {
                     Interaction.PAN_ZOOM -> updatePanZoom(event)
 
                     Interaction.DRAW_PEN -> {
                         if (sideButtonEraser) {
+                            clearQuickShape()
                             liveFreeDrawPoints.clear()
                             interaction = Interaction.ERASE
                             val wx = viewport.screenToWorldX(event.x)
-                            val wy = viewport.screenToWorldY(event.y)
+                            val wy = screenToPageLocalY(event.y)
                             lastEraseWorldX = wx
                             lastEraseWorldY = wy
                             sweepErase(wx, wy, wx, wy)
@@ -507,27 +618,64 @@ class SketchCanvasView(
                         val historySize = event.historySize
                         for (h in 0 until historySize) {
                             val hx = viewport.screenToWorldX(event.getHistoricalX(0, h))
-                            val hy = viewport.screenToWorldY(event.getHistoricalY(0, h))
+                            val hy = screenToPageLocalY(event.getHistoricalY(0, h))
                             val hp = if (isStylus) event.getHistoricalPressure(0, h).coerceIn(0.05f, 1f) else 0.5f
                             appendLivePointFiltered(hx, hy, hp)
                         }
                         val wx = viewport.screenToWorldX(event.x)
-                        val wy = viewport.screenToWorldY(event.y)
+                        val wy = screenToPageLocalY(event.y)
                         appendLivePointFiltered(wx, wy, extractPressure(event, isStylus))
+
+                        if (gestureSettings.quickShapeEnabled) {
+                            val movedFromAnchor = hypot(
+                                event.x - quickShapeHoldAnchorScreenX,
+                                event.y - quickShapeHoldAnchorScreenY
+                            )
+                            if (movedFromAnchor > holdSlopPx) {
+                                quickShapeHoldAnchorScreenX = event.x
+                                quickShapeHoldAnchorScreenY = event.y
+                                removeCallbacks(quickShapeSnapRunnable)
+                                postDelayed(quickShapeSnapRunnable, 420L)
+                            }
+                        }
                         invalidate()
+                    }
+
+                    Interaction.QUICK_SHAPE_EDIT -> {
+                        val movedFromAnchor = hypot(
+                            event.x - quickShapeHoldAnchorScreenX,
+                            event.y - quickShapeHoldAnchorScreenY
+                        )
+                        if (movedFromAnchor > holdSlopPx) {
+                            removeCallbacks(quickShapeRegularizeRunnable)
+                            val wx = viewport.screenToWorldX(event.x)
+                            val wy = screenToPageLocalY(event.y)
+                            val base = quickShapeBase
+                            val wasRegular = quickShapeCurrent?.isRegular == true
+                            if (base != null) {
+                                val resized = base.resizedByDrag(
+                                    worldX = wx,
+                                    worldY = wy,
+                                    originX = quickShapeDragOriginWorldX,
+                                    originY = quickShapeDragOriginWorldY
+                                )
+                                quickShapeCurrent = if (wasRegular) resized.regularized() else resized
+                            }
+                            invalidate()
+                        }
                     }
 
                     Interaction.ERASE -> {
                         val historySize = event.historySize
                         for (h in 0 until historySize) {
                             val hx = viewport.screenToWorldX(event.getHistoricalX(0, h))
-                            val hy = viewport.screenToWorldY(event.getHistoricalY(0, h))
+                            val hy = screenToPageLocalY(event.getHistoricalY(0, h))
                             sweepErase(lastEraseWorldX, lastEraseWorldY, hx, hy)
                             lastEraseWorldX = hx
                             lastEraseWorldY = hy
                         }
                         val wx = viewport.screenToWorldX(event.x)
-                        val wy = viewport.screenToWorldY(event.y)
+                        val wy = screenToPageLocalY(event.y)
                         sweepErase(lastEraseWorldX, lastEraseWorldY, wx, wy)
                         lastEraseWorldX = wx
                         lastEraseWorldY = wy
@@ -536,7 +684,7 @@ class SketchCanvasView(
 
                     Interaction.DRAW_SHAPE -> {
                         val wx = viewport.screenToWorldX(event.x)
-                        val wy = viewport.screenToWorldY(event.y)
+                        val wy = screenToPageLocalY(event.y)
                         liveShapePreview = liveShapePreview?.copy(
                             width = wx - dragStartWorldX,
                             height = wy - dragStartWorldY
@@ -546,7 +694,7 @@ class SketchCanvasView(
 
                     Interaction.DRAW_LINEAR -> {
                         val wx = viewport.screenToWorldX(event.x)
-                        val wy = viewport.screenToWorldY(event.y)
+                        val wy = screenToPageLocalY(event.y)
                         liveLinearPreview = liveLinearPreview?.let { current ->
                             val dx = wx - dragStartWorldX
                             val dy = wy - dragStartWorldY
@@ -561,7 +709,7 @@ class SketchCanvasView(
 
                     Interaction.SELECT_DRAG -> {
                         val wx = viewport.screenToWorldX(event.x)
-                        val wy = viewport.screenToWorldY(event.y)
+                        val wy = screenToPageLocalY(event.y)
                         dragAccumDx = wx - dragStartWorldX
                         dragAccumDy = wy - dragStartWorldY
                         invalidate()
@@ -570,7 +718,7 @@ class SketchCanvasView(
                     Interaction.SELECT_RESIZE -> {
                         val el = resizingElement ?: return true
                         val wx = viewport.screenToWorldX(event.x)
-                        val wy = viewport.screenToWorldY(event.y)
+                        val wy = screenToPageLocalY(event.y)
                         val rawW = max(36f, wx - el.x)
                         val rawH = max(36f, wy - el.y)
                         if (el is SketchElement.Image && el.width > 1f && el.height > 1f) {
@@ -590,10 +738,13 @@ class SketchCanvasView(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(quickShapeSnapRunnable)
+                removeCallbacks(quickShapeRegularizeRunnable)
                 when (interaction) {
                     Interaction.PAN_ZOOM -> finishPanZoom()
 
                     Interaction.DRAW_PEN -> {
+                        clearQuickShape()
                         if (liveFreeDrawPoints.isNotEmpty() && action == MotionEvent.ACTION_UP) {
                             val el = SketchElement.FreeDraw.fromWorldPoints(
                                 worldPoints = liveFreeDrawPoints.toList(),
@@ -608,6 +759,23 @@ class SketchCanvasView(
                         } else {
                             liveFreeDrawPoints.clear()
                             interaction = Interaction.NONE
+                        }
+                    }
+
+                    Interaction.QUICK_SHAPE_EDIT -> {
+                        val snapped = quickShapeCurrent
+                        clearQuickShape()
+                        interaction = Interaction.NONE
+                        if (snapped != null && action == MotionEvent.ACTION_UP) {
+                            val el = snapped.toSketchElement(
+                                strokeColor = strokeColor,
+                                fillColor = fillColor,
+                                fillStyle = fillStyle,
+                                strokeWidth = strokeWidth,
+                                strokeStyle = strokeStyle,
+                                roughness = roughness
+                            )
+                            onElementCommitted?.invoke(el)
                         }
                     }
 
@@ -768,13 +936,16 @@ class SketchCanvasView(
             return
         }
 
-        val dx = fx - panLastFocusX
+        val rawDx = fx - panLastFocusX
         val dy = fy - panLastFocusY
-        val stepMove = hypot(dx, dy) + if (count >= 2 && pinchLastSpan > 0f) abs(span - pinchLastSpan) else 0f
+        val stepMove = hypot(rawDx, dy) + if (count >= 2 && pinchLastSpan > 0f) abs(span - pinchLastSpan) else 0f
         multiTouchTotalMovePx += stepMove
         if (multiTouchTotalMovePx > tapSlopPx) {
             multiTouchEligibleTap = false
         }
+
+        // In Page Mode: 1-finger drag = strict vertical PDF scrolling; 2+ fingers = free 2D pan + pinch zoom
+        val dx = if (document.canvasMode == CanvasMode.PAGE && count == 1) 0f else rawDx
 
         var newZoom = viewport.zoom
         var newOffsetX = viewport.offsetX + dx
@@ -790,6 +961,14 @@ class SketchCanvasView(
             newZoom = clampedZoom
         }
 
+        // Keep vertical PDF scroll smoothly bounded across all stacked pages
+        if (document.canvasMode == CanvasMode.PAGE && height > 0) {
+            val totalWorldH = document.totalPagesWorldHeight()
+            val maxOffsetY = height * 0.25f
+            val minOffsetY = min(maxOffsetY, height * 0.75f - totalWorldH * newZoom)
+            newOffsetY = newOffsetY.coerceIn(minOffsetY, maxOffsetY)
+        }
+
         viewport = ViewportState(newOffsetX, newOffsetY, newZoom)
         panLastFocusX = fx
         panLastFocusY = fy
@@ -801,12 +980,36 @@ class SketchCanvasView(
         interaction = Interaction.NONE
         panPointerCount = 0
         pinchLastSpan = 0f
+
+        // Sync active page indicator with whichever PDF page is centered in view after scrolling
+        if (document.canvasMode == CanvasMode.PAGE && height > 0 && document.pages.isNotEmpty()) {
+            val centerWorldY = viewport.screenToWorldY(height * 0.5f)
+            val centerPage = document.pageIndexForWorldY(centerWorldY)
+            if (centerPage != document.currentPageIndex) {
+                val targetPage = document.pages[centerPage]
+                document = document.copy(
+                    currentPageIndex = centerPage,
+                    layers = targetPage.layers,
+                    activeLayerId = targetPage.effectiveActiveLayerId
+                )
+                onActivePageChanged?.invoke(centerPage)
+            }
+        }
+
         cacheManager.syncCaches(document, viewport, pendingEraseIds, deferForViewportGesture = false)
         onViewportChanged?.invoke(viewport)
         invalidate()
     }
 
+    private fun clearQuickShape() {
+        removeCallbacks(quickShapeSnapRunnable)
+        removeCallbacks(quickShapeRegularizeRunnable)
+        quickShapeBase = null
+        quickShapeCurrent = null
+    }
+
     private fun cancelInProgressDrawing() {
+        clearQuickShape()
         liveFreeDrawPoints.clear()
         liveShapePreview = null
         liveLinearPreview = null
@@ -834,6 +1037,7 @@ class SketchCanvasView(
         cacheManager.drawActiveStatic(canvas, activeLayer, viewport)
 
         val hasLiveOverlay = liveFreeDrawPoints.isNotEmpty() ||
+            quickShapeCurrent != null ||
             liveShapePreview != null ||
             liveLinearPreview != null ||
             draggingElement != null ||
@@ -844,6 +1048,7 @@ class SketchCanvasView(
             canvas.save()
             canvas.translate(viewport.offsetX, viewport.offsetY)
             canvas.scale(viewport.zoom, viewport.zoom)
+            canvas.translate(0f, activePageTopY())
 
             if (liveFreeDrawPoints.isNotEmpty()) {
                 renderer.drawLiveFreeDraw(
@@ -853,6 +1058,18 @@ class SketchCanvasView(
                     strokeWidth = strokeWidth,
                     opacity = activeLayer.opacity
                 )
+            }
+
+            quickShapeCurrent?.let { qs ->
+                val previewEl = qs.toSketchElement(
+                    strokeColor = strokeColor,
+                    fillColor = fillColor,
+                    fillStyle = fillStyle,
+                    strokeWidth = strokeWidth,
+                    strokeStyle = strokeStyle,
+                    roughness = roughness
+                )
+                renderer.drawElement(canvas, previewEl, opacityMultiplier = activeLayer.opacity)
             }
 
             liveShapePreview?.let { shape ->
@@ -886,9 +1103,29 @@ class SketchCanvasView(
 
         cacheManager.drawAboveActive(canvas, viewport)
 
+        // Draw floating Procreate-style QuickShape hint pill above snapped shape
+        quickShapeCurrent?.let { qs ->
+            val label = qs.badgeText()
+            val (ax, ay) = qs.anchorTopCenter()
+            val density = resources.displayMetrics.density
+            val textW = quickShapeBadgeTextPaint.measureText(label)
+            val fm = quickShapeBadgeTextPaint.fontMetrics
+            val textH = fm.descent - fm.ascent
+            val padH = 12f * density
+            val padV = 6f * density
+            val pillW = textW + padH * 2f
+            val pillH = textH + padV * 2f
+            val cx = viewport.worldToScreenX(ax).coerceIn(pillW * 0.5f + 12f * density, max(pillW * 0.5f + 12f * density, width - pillW * 0.5f - 12f * density))
+            val topY = (pageLocalToScreenY(ay) - pillH - 16f * density).coerceAtLeast(72f * density)
+            badgeRect.set(cx - pillW * 0.5f, topY, cx + pillW * 0.5f, topY + pillH)
+            quickShapeBadgeBgPaint.color = if (qs.isRegular) 0xEB3B5BDB.toInt() else 0xE622252A.toInt()
+            canvas.drawRoundRect(badgeRect, pillH * 0.5f, pillH * 0.5f, quickShapeBadgeBgPaint)
+            canvas.drawText(label, badgeRect.left + padH, badgeRect.top + padV - fm.ascent, quickShapeBadgeTextPaint)
+        }
+
         if (interaction == Interaction.ERASE) {
             val sx = viewport.worldToScreenX(lastEraseWorldX)
-            val sy = viewport.worldToScreenY(lastEraseWorldY)
+            val sy = pageLocalToScreenY(lastEraseWorldY)
             val r = max(14f, strokeWidth * 2.2f)
             canvas.drawCircle(sx, sy, r, eraserTrailPaint)
         }

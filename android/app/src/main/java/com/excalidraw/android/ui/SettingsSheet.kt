@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.excalidraw.android.io.HandwritingModelState
 import com.excalidraw.android.model.FingerGestureAction
 import com.excalidraw.android.model.GestureSettings
 import com.excalidraw.android.model.ThemePreference
@@ -37,9 +38,11 @@ fun SettingsBottomSheet(
     themePreference: ThemePreference,
     gestureSettings: GestureSettings,
     shizukuStatus: ShizukuSPenStatus,
+    handwritingModelState: HandwritingModelState = HandwritingModelState.NotDownloaded,
     onDismiss: () -> Unit,
     onSelectTheme: (ThemePreference) -> Unit,
     onUpdateGestures: (GestureSettings) -> Unit,
+    onDownloadHandwritingModel: () -> Unit = {},
     onToggleShizukuAutoLaunch: (Boolean) -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onToggleShizukuWake: (Boolean) -> Unit,
@@ -87,7 +90,57 @@ fun SettingsBottomSheet(
 
             HorizontalDivider()
 
-            // 2. Stylus Priority & Customizable Finger Gestures
+            // 2. Smart Drawing: Procreate QuickShape & Vietnamese/English Handwriting -> Script Text
+            Text("Tự sửa hình & Chữ viết tay (Offline)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+
+            SettingSwitchRow(
+                title = "Tự sửa hình kiểu Procreate (QuickShape)",
+                subtitle = "Vẽ bằng bút rồi giữ yên ~0.4s: nắn Đường thẳng, Elip (giữ thêm → Tròn), Chữ nhật (giữ thêm → Vuông), Tam giác",
+                checked = gestureSettings.quickShapeEnabled,
+                onCheckedChange = { onUpdateGestures(gestureSettings.copy(quickShapeEnabled = it)) }
+            )
+
+            SettingSwitchRow(
+                title = "Chuyển chữ viết tay Việt + Anh → Text Script",
+                subtitle = "Hiện nút 'Aa → Chữ' ngay phía trên thanh công cụ để đổi nét viết tay thành 1 dòng chữ font viết tay",
+                checked = gestureSettings.handwritingToTextEnabled,
+                onCheckedChange = { onUpdateGestures(gestureSettings.copy(handwritingToTextEnabled = it)) }
+            )
+
+            if (gestureSettings.handwritingToTextEnabled) {
+                SettingSwitchRow(
+                    title = "Tự động đổi chữ sau khi ngừng viết (~1.2s)",
+                    subtitle = "Tự chuyển dòng chữ vừa viết mà không cần bấm nút (bấm Undo để quay lại nét viết tay)",
+                    checked = gestureSettings.autoConvertHandwriting,
+                    onCheckedChange = { onUpdateGestures(gestureSettings.copy(autoConvertHandwriting = it)) }
+                )
+
+                val modelLabel = when (handwritingModelState) {
+                    HandwritingModelState.Ready -> "Gói nhận diện Việt + Anh (Offline): Đã sẵn sàng ✓"
+                    HandwritingModelState.Downloading -> "Đang tải gói nhận diện Việt + Anh (~20 MB)..."
+                    HandwritingModelState.NotDownloaded -> "Chưa tải gói offline (~20 MB — tự tải 1 lần khi dùng)"
+                    is HandwritingModelState.Error -> "Lỗi tải gói: ${handwritingModelState.message}"
+                }
+                Text(
+                    text = modelLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (handwritingModelState !is HandwritingModelState.Ready &&
+                    handwritingModelState !is HandwritingModelState.Downloading
+                ) {
+                    FilledTonalButton(
+                        onClick = onDownloadHandwritingModel,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Tải trước gói chữ Việt + Anh (Offline)")
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // 3. Stylus Priority & Customizable Finger Gestures
             Text("Thao tác Bút S Pen & Ngón tay", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
 
             SettingSwitchRow(
@@ -122,7 +175,7 @@ fun SettingsBottomSheet(
 
             HorizontalDivider()
 
-            // 3. Shizuku S Pen Auto-Launch (No-Root) & Lockscreen Notes Role
+            // 4. Shizuku S Pen Auto-Launch (No-Root) & Lockscreen Notes Role
             Text("Rút S Pen tự mở app (Shizuku — Không Root)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
 
             val shizukuDesc = when {

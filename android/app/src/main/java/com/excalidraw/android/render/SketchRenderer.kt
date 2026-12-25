@@ -50,6 +50,24 @@ class SketchRenderer(context: Context? = null) {
         }
     }
 
+    /** Clean script/handwriting font with 100% Vietnamese + English glyph coverage (Mali). */
+    val scriptTypeface: Typeface = run {
+        if (context != null) {
+            try {
+                ResourcesCompat.getFont(context, R.font.mali_regular) ?: handDrawnTypeface
+            } catch (_: Exception) {
+                handDrawnTypeface
+            }
+        } else {
+            handDrawnTypeface
+        }
+    }
+
+    private fun typefaceFor(fontStyle: com.excalidraw.android.model.TextFontStyle): Typeface = when (fontStyle) {
+        com.excalidraw.android.model.TextFontStyle.SCRIPT -> scriptTypeface
+        com.excalidraw.android.model.TextFontStyle.VIRGIL -> handDrawnTypeface
+    }
+
     /** Caches decoded Bitmaps for SketchElement.Image to keep 120Hz S Pen rendering zero-lag. */
     private val imageCache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int =
@@ -70,7 +88,7 @@ class SketchRenderer(context: Context? = null) {
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        typeface = handDrawnTypeface
+        typeface = scriptTypeface
     }
 
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -101,7 +119,12 @@ class SketchRenderer(context: Context? = null) {
     private val reusablePath = Path()
     private val reusableRect = RectF()
 
-    fun measureTextBounds(text: String, fontSize: Float): Pair<Float, Float> {
+    fun measureTextBounds(
+        text: String,
+        fontSize: Float,
+        fontStyle: com.excalidraw.android.model.TextFontStyle = com.excalidraw.android.model.TextFontStyle.SCRIPT
+    ): Pair<Float, Float> {
+        textPaint.typeface = typefaceFor(fontStyle)
         textPaint.textSize = fontSize
         val lines = text.split("\n").ifEmpty { listOf("") }
         var maxWidth = 0f
@@ -138,18 +161,56 @@ class SketchRenderer(context: Context? = null) {
                 }
                 canvas.drawColor(deskColor)
 
+                val visTopWorld = viewport.screenToWorldY(0f) - 120f
+                val visBottomWorld = viewport.screenToWorldY(viewHeight.toFloat()) + 120f
+                val totalPages = document.pageCount
+                val pageLabelColor = if (document.isDarkTheme) {
+                    Color.argb(145, 226, 232, 240)
+                } else {
+                    Color.argb(150, 71, 85, 105)
+                }
+
                 canvas.save()
                 canvas.translate(viewport.offsetX, viewport.offsetY)
                 canvas.scale(viewport.zoom, viewport.zoom)
-                drawPageSheetWorld(
-                    canvas = canvas,
-                    pageWidth = document.pageWidth,
-                    pageHeight = document.pageHeight,
-                    backgroundColor = document.backgroundColor,
-                    isDarkTheme = document.isDarkTheme,
-                    pattern = pattern,
-                    drawShadow = true
-                )
+
+                for (pageIdx in 0 until totalPages) {
+                    val topY = document.pageTopY(pageIdx)
+                    if (topY + document.pageHeight < visTopWorld || topY > visBottomWorld) continue
+
+                    canvas.save()
+                    canvas.translate(0f, topY)
+                    drawPageSheetWorld(
+                        canvas = canvas,
+                        pageWidth = document.pageWidth,
+                        pageHeight = document.pageHeight,
+                        backgroundColor = document.backgroundColor,
+                        isDarkTheme = document.isDarkTheme,
+                        pattern = pattern,
+                        drawShadow = true
+                    )
+
+                    // Draw non-active visible pages' layers directly (active page uses 3-tier LayerCacheManager)
+                    if (pageIdx != document.currentPageIndex && pageIdx < document.pages.size) {
+                        val pageLayers = document.pages[pageIdx].layers.sortedBy { it.zIndex }
+                        for (layer in pageLayers) {
+                            if (!layer.isVisible || layer.opacity <= 0.004f) continue
+                            for (el in layer.elements) {
+                                drawElement(canvas, el, opacityMultiplier = layer.opacity)
+                            }
+                        }
+                    }
+
+                    // Subtle PDF page number label in bottom-right margin of sheet
+                    textPaint.typeface = scriptTypeface
+                    textPaint.color = pageLabelColor
+                    textPaint.textSize = 20f
+                    val label = "${pageIdx + 1} / $totalPages"
+                    val labelW = textPaint.measureText(label)
+                    canvas.drawText(label, document.pageWidth - labelW - 18f, document.pageHeight - 14f, textPaint)
+
+                    canvas.restore()
+                }
                 canvas.restore()
             }
         }
@@ -649,6 +710,7 @@ class SketchRenderer(context: Context? = null) {
         effectiveOpacity: Float
     ) {
         if (element.text.isEmpty()) return
+        textPaint.typeface = typefaceFor(element.fontStyle)
         textPaint.color = element.strokeColor
         textPaint.alpha = (effectiveOpacity * 255f).toInt()
         textPaint.textSize = element.fontSize

@@ -44,6 +44,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     private var activeRevisionCached: Long = -1L
     private var activeElementIdsCached: List<String> = emptyList()
     private var activeExcludedIdsCached: Set<String> = emptySet()
+    private var cachedPageTopY: Float = 0f
 
     var cachedViewport: ViewportState = ViewportState()
         private set
@@ -103,9 +104,11 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
             return
         }
 
-        val viewportChanged = viewport != cachedViewport
+        val pageTopY = document.pageTopY(document.currentPageIndex)
+        val viewportChanged = viewport != cachedViewport || pageTopY != cachedPageTopY
         if (viewportChanged) {
             cachedViewport = viewport
+            cachedPageTopY = pageTopY
             invalidateAll()
         }
 
@@ -119,7 +122,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         // 1. Sync below-active tier
         val nextBelowSig = belowLayers.map { LayerSig(it.id, it.revision, it.isVisible, it.opacity) }
         if (viewportChanged || nextBelowSig != belowSignature) {
-            renderLayersIntoBuffer(belowCanvas!!, belowLayers, viewport)
+            renderLayersIntoBuffer(belowCanvas!!, belowLayers, viewport, pageTopY)
             belowSignature = nextBelowSig
         }
 
@@ -138,6 +141,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
             canvas.save()
             canvas.translate(viewport.offsetX, viewport.offsetY)
             canvas.scale(viewport.zoom, viewport.zoom)
+            canvas.translate(0f, pageTopY)
             renderer.drawElement(canvas, added, opacityMultiplier = 1f)
             canvas.restore()
             activeRevisionCached = active.revision
@@ -148,7 +152,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
             activeRevisionCached != active.revision ||
             activeExcludedIdsCached != excludedActiveIds
         ) {
-            renderActiveLayerIntoBuffer(activeCanvas!!, active, viewport, excludedActiveIds)
+            renderActiveLayerIntoBuffer(activeCanvas!!, active, viewport, pageTopY, excludedActiveIds)
             activeLayerIdCached = active.id
             activeRevisionCached = active.revision
             activeElementIdsCached = activeElements.map { it.id }
@@ -158,7 +162,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         // 3. Sync above-active tier
         val nextAboveSig = aboveLayers.map { LayerSig(it.id, it.revision, it.isVisible, it.opacity) }
         if (viewportChanged || nextAboveSig != aboveSignature) {
-            renderLayersIntoBuffer(aboveCanvas!!, aboveLayers, viewport)
+            renderLayersIntoBuffer(aboveCanvas!!, aboveLayers, viewport, pageTopY)
             aboveSignature = nextAboveSig
         }
     }
@@ -166,7 +170,8 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     private fun renderLayersIntoBuffer(
         targetCanvas: Canvas,
         layers: List<Layer>,
-        viewport: ViewportState
+        viewport: ViewportState,
+        pageTopY: Float
     ) {
         targetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (layers.isEmpty()) return
@@ -174,6 +179,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         targetCanvas.save()
         targetCanvas.translate(viewport.offsetX, viewport.offsetY)
         targetCanvas.scale(viewport.zoom, viewport.zoom)
+        targetCanvas.translate(0f, pageTopY)
         for (layer in layers) {
             if (!layer.isVisible || layer.opacity <= 0.004f) continue
             for (el in layer.elements) {
@@ -187,6 +193,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         targetCanvas: Canvas,
         layer: Layer,
         viewport: ViewportState,
+        pageTopY: Float,
         excludedIds: Set<String>
     ) {
         targetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
@@ -195,6 +202,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         targetCanvas.save()
         targetCanvas.translate(viewport.offsetX, viewport.offsetY)
         targetCanvas.scale(viewport.zoom, viewport.zoom)
+        targetCanvas.translate(0f, pageTopY)
         for (el in layer.elements) {
             if (el.id in excludedIds) {
                 renderer.drawElement(targetCanvas, el, opacityMultiplier = 1f, isDimmedForErase = true)

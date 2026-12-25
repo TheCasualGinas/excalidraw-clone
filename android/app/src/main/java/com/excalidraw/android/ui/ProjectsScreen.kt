@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
@@ -42,13 +45,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,18 +80,32 @@ import java.util.Locale
 @Composable
 fun ProjectsScreen(
     projects: List<ProjectSummary>,
+    archivedProjects: List<ProjectSummary>,
     updateState: UpdateUiState,
     onOpenProject: (String) -> Unit,
     onCreateProject: (title: String, mode: CanvasMode) -> Unit,
     onRenameProject: (projectId: String, newTitle: String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onRestoreProject: (String) -> Unit,
+    onDeleteArchivedPermanently: (String) -> Unit,
     onImportExternalFile: () -> Unit,
     onOpenSettings: () -> Unit,
-    onCheckUpdates: () -> Unit
+    onCheckUpdates: () -> Unit,
+    statusMessage: String? = null,
+    onMessageShown: () -> Unit = {}
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingProject by remember { mutableStateOf<ProjectSummary?>(null) }
-    var deletingProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var archivingProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var purgingProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        onMessageShown()
+    }
 
     val hasUpdate = updateState is UpdateUiState.Available || updateState is UpdateUiState.ReadyToInstall
     val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
@@ -91,16 +113,17 @@ fun ProjectsScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shadowElevation = 2.dp
             ) {
+              Column(modifier = Modifier.statusBarsPadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -154,20 +177,75 @@ fun ProjectsScreen(
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !showArchived,
+                        onClick = { showArchived = false },
+                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Dự án (${projects.size})") }
+                    )
+                    FilterChip(
+                        selected = showArchived,
+                        onClick = { showArchived = true },
+                        leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Lưu trữ (${archivedProjects.size})") }
+                    )
+                }
+              }
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showCreateDialog = true },
-                modifier = Modifier.navigationBarsPadding(),
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                text = { Text("Dự án mới") }
-            )
+            if (!showArchived) {
+                ExtendedFloatingActionButton(
+                    onClick = { showCreateDialog = true },
+                    modifier = Modifier.navigationBarsPadding(),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                    text = { Text("Dự án mới") }
+                )
+            }
         }
     ) { innerPadding ->
-        if (projects.isEmpty()) {
+        if (showArchived) {
+            if (archivedProjects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Chưa có dự án nào trong Lưu trữ.\nDự án bị xóa ở tab Dự án sẽ được giữ lại ở đây.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(archivedProjects, key = { "arch_" + it.id }) { proj ->
+                        ArchivedProjectCard(
+                            project = proj,
+                            formattedDate = dateFmt.format(Date(if (proj.archivedAt > 0L) proj.archivedAt else proj.updatedAt)),
+                            onRestore = { onRestoreProject(proj.id) },
+                            onPurge = { purgingProject = proj }
+                        )
+                    }
+                }
+            }
+        } else if (projects.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -214,7 +292,7 @@ fun ProjectsScreen(
                         formattedDate = dateFmt.format(Date(proj.updatedAt)),
                         onOpen = { onOpenProject(proj.id) },
                         onRename = { renamingProject = proj },
-                        onDelete = { deletingProject = proj }
+                        onDelete = { archivingProject = proj }
                     )
                 }
             }
@@ -258,24 +336,113 @@ fun ProjectsScreen(
         )
     }
 
-    deletingProject?.let { proj ->
+    archivingProject?.let { proj ->
         AlertDialog(
-            onDismissRequest = { deletingProject = null },
+            onDismissRequest = { archivingProject = null },
             title = { Text("Xóa dự án?") },
-            text = { Text("Xóa vĩnh viễn \"${proj.title}\"? Hành động này không thể hoàn tác.") },
+            text = { Text("\"${proj.title}\" sẽ được chuyển vào mục Lưu trữ (không mất dữ liệu). Bạn có thể khôi phục lại bất cứ lúc nào.") },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteProject(proj.id)
-                    deletingProject = null
-                }) { Text("Xóa", color = MaterialTheme.colorScheme.error) }
+                    archivingProject = null
+                }) { Text("Chuyển vào Lưu trữ") }
             },
             dismissButton = {
-                TextButton(onClick = { deletingProject = null }) { Text("Hủy") }
+                TextButton(onClick = { archivingProject = null }) { Text("Hủy") }
+            }
+        )
+    }
+
+    purgingProject?.let { proj ->
+        AlertDialog(
+            onDismissRequest = { purgingProject = null },
+            title = { Text("Xóa vĩnh viễn?") },
+            text = { Text("Xóa vĩnh viễn \"${proj.title}\" khỏi máy? Hành động này KHÔNG thể hoàn tác.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteArchivedPermanently(proj.id)
+                    purgingProject = null
+                }) { Text("Xóa vĩnh viễn", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { purgingProject = null }) { Text("Hủy") }
             }
         )
     }
 }
 
+@Composable
+private fun ArchivedProjectCard(
+    project: ProjectSummary,
+    formattedDate: String,
+    onRestore: () -> Unit,
+    onPurge: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Archive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = project.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${project.elementCount} nét • lưu trữ $formattedDate",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onRestore, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    Icons.Rounded.Restore,
+                    contentDescription = "Khôi phục",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(onClick = onPurge, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    Icons.Rounded.DeleteForever,
+                    contentDescription = "Xóa vĩnh viễn",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
 @Composable
 private fun ProjectCard(
     project: ProjectSummary,

@@ -45,6 +45,7 @@ data class PendingImageImport(
 data class SketchUiState(
     val screenRoute: ScreenRoute = ScreenRoute.PROJECTS,
     val projects: List<ProjectSummary> = emptyList(),
+    val archivedProjects: List<ProjectSummary> = emptyList(),
     val document: SketchDocument = SketchDocument(),
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val systemIsDark: Boolean = false,
@@ -64,6 +65,8 @@ data class SketchUiState(
     val canRedo: Boolean = false,
     val pendingTextRequest: PendingTextRequest? = null,
     val pendingImageImport: PendingImageImport? = null,
+    val pendingHandwritingStrokeIds: List<String> = emptyList(),
+    val isRecognizingHandwriting: Boolean = false,
     val updateState: UpdateUiState = UpdateUiState.Idle,
     val statusMessage: String? = null
 ) {
@@ -91,9 +94,14 @@ class SketchViewModel : ViewModel() {
     var onDocumentAutoSaveRequested: ((SketchDocument) -> Unit)? = null
     var onDocumentImmediateSaveRequested: ((SketchDocument) -> Unit)? = null
     var onPreferencesChanged: ((ThemePreference, GestureSettings) -> Unit)? = null
+    var onHandwritingAutoConvertRequested: ((List<String>) -> Unit)? = null
 
     fun setProjectsList(list: List<ProjectSummary>) {
         _uiState.update { it.copy(projects = list) }
+    }
+
+    fun setArchivedProjectsList(list: List<ProjectSummary>) {
+        _uiState.update { it.copy(archivedProjects = list) }
     }
 
     fun applyInitialPreferences(themePref: ThemePreference, gestures: GestureSettings, systemIsDark: Boolean) {
@@ -171,6 +179,8 @@ class SketchViewModel : ViewModel() {
                 document = normalized,
                 strokeColor = adjustDefaultStrokeColor(s.strokeColor, dark),
                 selectedElementId = null,
+                pendingHandwritingStrokeIds = emptyList(),
+                isRecognizingHandwriting = false,
                 viewport = ViewportState(),
                 canUndo = false,
                 canRedo = false,
@@ -200,7 +210,9 @@ class SketchViewModel : ViewModel() {
             it.copy(
                 screenRoute = ScreenRoute.PROJECTS,
                 isImmersiveMode = false,
-                selectedElementId = null
+                selectedElementId = null,
+                pendingHandwritingStrokeIds = emptyList(),
+                isRecognizingHandwriting = false
             )
         }
     }
@@ -225,7 +237,13 @@ class SketchViewModel : ViewModel() {
             layers = targetPage.layers,
             activeLayerId = targetPage.effectiveActiveLayerId
         )
-        _uiState.update { it.copy(document = nextDoc, selectedElementId = null) }
+        _uiState.update {
+            it.copy(
+                document = nextDoc,
+                selectedElementId = null,
+                pendingHandwritingStrokeIds = emptyList()
+            )
+        }
         onDocumentAutoSaveRequested?.invoke(nextDoc)
     }
 
@@ -261,7 +279,13 @@ class SketchViewModel : ViewModel() {
             updatedAt = System.currentTimeMillis()
         )
         commitDocumentMutation(nextDoc)
-        _uiState.update { it.copy(selectedElementId = null, statusMessage = "Đã thêm Trang ${newIndex + 1}") }
+        _uiState.update {
+            it.copy(
+                selectedElementId = null,
+                pendingHandwritingStrokeIds = emptyList(),
+                statusMessage = "Đã thêm Trang ${newIndex + 1}"
+            )
+        }
     }
 
     // ==================== Tools & Canvas Mode / Pattern ====================
@@ -361,7 +385,8 @@ class SketchViewModel : ViewModel() {
     }
 
     fun addElementToActiveLayer(element: SketchElement) {
-        val doc = _uiState.value.document
+        val state = _uiState.value
+        val doc = state.document
         val active = doc.activeLayer
         if (active.isLocked || !active.isVisible) return
 
@@ -373,6 +398,62 @@ class SketchViewModel : ViewModel() {
             }
         }
         commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
+
+        // Track consecutive FreeDraw pen strokes on the same line for instant Handwriting -> Script Text conversion
+        if (element is SketchElement.FreeDraw && state.gestureSettings.handwritingToTextEnabled) {
+            val existingIds = state.pendingHandwritingStrokeIds.toSet()
+            val existingStrokes = active.elements
+                .filterIsInstance<SketchElement.FreeDraw>()
+                .filter { it.id in existingIds }
+            val nextIds = if (com.excalidraw.android.io.HandwritingTextConverter.belongsToSameLineCluster(existingStrokes, element)) {
+                state.pendingHandwritingStrokeIds + element.id
+            } else {
+                listOf(element.id)
+            }
+            _uiState.update { it.copy(pendingHandwritingStrokeIds = nextIds) }
+            if (state.gestureSettings.autoConvertHandwriting) {
+                onHandwritingAutoConvertRequested?.invoke(nextIds)
+            }
+        } else if (state.pendingHandwritingStrokeIds.isNotEmpty()) {
+            _uiState.update { it.copy(pendingHandwritingStrokeIds = emptyList()) }
+        }
+    }
+
+    fun setRecognizingHandwriting(active: Boolean) {
+        _uiState.update { it.copy(isRecognizingHandwriting = active) }
+    }
+
+    fun clearPendingHandwriting() {
+        _uiState.update { it.copy(pendingHandwritingStrokeIds = emptyList(), isRecognizingHandwriting = false) }
+    }
+
+    /**
+     * Atomically replaces handwritten stroke elements with a single-line Script Text element
+     * so a single Undo restores every original handwritten stroke.
+     */
+    fun replaceElementsWithText(strokeIds: Set<String>, textElement: SketchElement.Text) {
+        if (strokeIds.isEmpty()) return
+        val doc = _uiState.value.document
+        val active = doc.activeLayer
+        if (active.isLocked || !active.isVisible) return
+        if (active.elements.none { it.id in strokeIds }) return
+
+        val updatedLayers = doc.layers.map { layer ->
+            if (layer.id == active.id) {
+                val filtered = layer.elements.filterNot { it.id in strokeIds }
+                layer.copy(elements = filtered + textElement, revision = nextRevision())
+            } else {
+                layer
+            }
+        }
+        commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
+        _uiState.update {
+            it.copy(
+                pendingHandwritingStrokeIds = emptyList(),
+                isRecognizingHandwriting = false,
+                statusMessage = "→ \"${textElement.text}\""
+            )
+        }
     }
 
     fun eraseElements(ids: Set<String>) {
@@ -392,6 +473,7 @@ class SketchViewModel : ViewModel() {
             }
         }
         commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))
+        _uiState.update { it.copy(pendingHandwritingStrokeIds = it.pendingHandwritingStrokeIds.filterNot { id -> id in ids }) }
     }
 
     fun moveElementInActiveLayer(elementId: String, dx: Float, dy: Float) {
@@ -780,6 +862,7 @@ class SketchViewModel : ViewModel() {
             it.copy(
                 document = previous,
                 selectedElementId = null,
+                pendingHandwritingStrokeIds = emptyList(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )
@@ -796,6 +879,7 @@ class SketchViewModel : ViewModel() {
             it.copy(
                 document = next,
                 selectedElementId = null,
+                pendingHandwritingStrokeIds = emptyList(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )

@@ -28,11 +28,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.excalidraw.android.io.AppUpdater
+import com.excalidraw.android.io.HandwritingRecognizerManager
+import com.excalidraw.android.io.HandwritingTextConverter
 import com.excalidraw.android.io.ProjectRepository
 import com.excalidraw.android.io.ReleaseUpdateInfo
 import com.excalidraw.android.io.UpdateUiState
 import com.excalidraw.android.model.CanvasMode
 import com.excalidraw.android.model.SketchDocument
+import com.excalidraw.android.model.SketchElement
+import com.excalidraw.android.model.TextFontStyle
 import com.excalidraw.android.render.SketchRenderer
 import com.excalidraw.android.spen.ShizukuSPenManager
 import com.excalidraw.android.ui.AppUpdateDialog
@@ -46,6 +50,7 @@ import com.excalidraw.android.viewmodel.ScreenRoute
 import com.excalidraw.android.viewmodel.SketchViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +65,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: ProjectRepository
     private lateinit var exportRenderer: SketchRenderer
     private var autoSaveJob: Job? = null
+    private var autoHandwritingJob: Job? = null
+
+    /** Single-thread dispatcher so project saves / archive / restore run strictly in order. */
+    private val repoDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -159,6 +168,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+            }
+        }
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -184,7 +198,7 @@ class MainActivity : ComponentActivity() {
 
         viewModel.onDocumentAutoSaveRequested = { doc ->
             autoSaveJob?.cancel()
-            autoSaveJob = lifecycleScope.launch(Dispatchers.IO) {
+            autoSaveJob = lifecycleScope.launch(repoDispatcher) {
                 delay(400L)
                 repository.saveProject(doc)
                 val updatedList = repository.listProjects()
@@ -196,7 +210,7 @@ class MainActivity : ComponentActivity() {
 
         viewModel.onDocumentImmediateSaveRequested = { doc ->
             autoSaveJob?.cancel()
-            lifecycleScope.launch(Dispatchers.IO) {
+            lifecycleScope.launch(repoDispatcher) {
                 repository.saveProject(doc)
                 val updatedList = repository.listProjects()
                 withContext(Dispatchers.Main) {
@@ -205,13 +219,28 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Load projects list & handle incoming launch intent
-        lifecycleScope.launch(Dispatchers.IO) {
+        // Load projects list (+ archived) & handle incoming launch intent
+        lifecycleScope.launch(repoDispatcher) {
             val list = repository.listProjects()
+            val archived = repository.listArchivedProjects()
             withContext(Dispatchers.Main) {
                 viewModel.setProjectsList(list)
+                viewModel.setArchivedProjectsList(archived)
                 handleLaunchIntent(intent, list)
             }
+        }
+
+        viewModel.onHandwritingAutoConvertRequested = { strokeIds ->
+            autoHandwritingJob?.cancel()
+            autoHandwritingJob = lifecycleScope.launch {
+                delay(1250L)
+                convertPendingHandwriting(strokeIds, silent = true)
+            }
+        }
+
+        // Check offline handwriting model state on startup
+        lifecycleScope.launch(Dispatchers.IO) {
+            HandwritingRecognizerManager.refreshModelState()
         }
 
         // Silent background check for newer GitHub Releases
@@ -220,6 +249,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by viewModel.uiState.collectAsState()
             val shizukuStatus by ShizukuSPenManager.status.collectAsState()
+            val handwritingModelState by HandwritingRecognizerManager.modelState.collectAsState()
             var showSettingsSheet by remember { mutableStateOf(false) }
 
             val systemDark = isSystemInDarkTheme()
@@ -263,7 +293,12 @@ class MainActivity : ComponentActivity() {
                     onDownloadUpdate = { info -> downloadAndInstallUpdate(info) },
                     onInstallUpdate = { apkPath -> triggerInstallApk(apkPath) },
                     onClearActiveLayer = { viewModel.clearActiveLayer() },
-                    onResetZoom = { viewModel.resetViewport() }
+                    onResetZoom = { viewModel.resetViewport() },
+                    onConvertHandwriting = {
+                        autoHandwritingJob?.cancel()
+                        val ids = viewModel.uiState.value.pendingHandwritingStrokeIds
+                        convertPendingHandwriting(ids, silent = false)
+                    }
                 )
             }
 
@@ -272,16 +307,21 @@ class MainActivity : ComponentActivity() {
                     ScreenRoute.PROJECTS -> {
                         ProjectsScreen(
                             projects = uiState.projects,
+                            archivedProjects = uiState.archivedProjects,
                             updateState = uiState.updateState,
                             onOpenProject = { projId -> openSavedProject(projId) },
                             onCreateProject = { title, mode -> viewModel.createAndOpenProject(title, mode) },
                             onRenameProject = { projId, newTitle -> renameSavedProject(projId, newTitle) },
                             onDeleteProject = { projId -> deleteSavedProject(projId) },
+                            onRestoreProject = { projId -> restoreArchivedProject(projId) },
+                            onDeleteArchivedPermanently = { projId -> deleteArchivedPermanently(projId) },
                             onImportExternalFile = {
                                 openDocumentLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
                             },
                             onOpenSettings = { showSettingsSheet = true },
-                            onCheckUpdates = { checkUpdates(silent = false) }
+                            onCheckUpdates = { checkUpdates(silent = false) },
+                            statusMessage = uiState.statusMessage,
+                            onMessageShown = { viewModel.clearMessage() }
                         )
                     }
 
@@ -298,9 +338,11 @@ class MainActivity : ComponentActivity() {
                         themePreference = uiState.themePreference,
                         gestureSettings = uiState.gestureSettings,
                         shizukuStatus = shizukuStatus,
+                        handwritingModelState = handwritingModelState,
                         onDismiss = { showSettingsSheet = false },
                         onSelectTheme = { viewModel.setThemePreference(it) },
                         onUpdateGestures = { viewModel.updateGestureSettings(it) },
+                        onDownloadHandwritingModel = { downloadHandwritingModel() },
                         onToggleShizukuAutoLaunch = { enable ->
                             if (enable && Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -326,6 +368,55 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun downloadHandwritingModel() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val ok = HandwritingRecognizerManager.ensureModelReady()
+            withContext(Dispatchers.Main) {
+                viewModel.showMessage(
+                    if (ok) "Đã tải xong gói nhận diện chữ Việt + Anh (dùng Offline!)"
+                    else "Không thể tải gói nhận diện — kiểm tra kết nối mạng"
+                )
+            }
+        }
+    }
+
+    private fun convertPendingHandwriting(strokeIds: List<String>, silent: Boolean) {
+        if (strokeIds.isEmpty()) return
+        val idSet = strokeIds.toSet()
+        val strokes = viewModel.uiState.value.document.activeLayer.elements
+            .filterIsInstance<SketchElement.FreeDraw>()
+            .filter { it.id in idSet }
+        if (strokes.isEmpty()) {
+            viewModel.clearPendingHandwriting()
+            return
+        }
+
+        viewModel.setRecognizingHandwriting(true)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = HandwritingRecognizerManager.recognizeStrokes(strokes)
+            withContext(Dispatchers.Main) {
+                viewModel.setRecognizingHandwriting(false)
+                result.onSuccess { recognizedText ->
+                    val textEl = HandwritingTextConverter.buildTextElement(
+                        strokes = strokes,
+                        recognizedText = recognizedText
+                    ) { t, size ->
+                        exportRenderer.measureTextBounds(t, size, TextFontStyle.SCRIPT)
+                    }
+                    if (textEl != null) {
+                        viewModel.replaceElementsWithText(idSet, textEl)
+                    } else if (!silent) {
+                        viewModel.showMessage("Không nhận diện được chữ từ các nét vừa viết")
+                    }
+                }.onFailure { err ->
+                    if (!silent) {
+                        viewModel.showMessage(err.localizedMessage ?: "Không thể nhận diện chữ viết tay")
+                    }
+                }
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -341,7 +432,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         if (viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) {
             val doc = viewModel.uiState.value.document
-            lifecycleScope.launch(Dispatchers.IO) {
+            lifecycleScope.launch(repoDispatcher) {
                 repository.saveProject(doc)
             }
         }
@@ -385,7 +476,7 @@ class MainActivity : ComponentActivity() {
     private fun renameSavedProject(projectId: String, newTitle: String) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
-        lifecycleScope.launch(Dispatchers.IO) {
+        lifecycleScope.launch(repoDispatcher) {
             val doc = repository.loadProject(projectId) ?: return@launch
             repository.saveProject(doc.copy(title = trimmed))
             val updated = repository.listProjects()
@@ -399,12 +490,38 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun deleteSavedProject(projectId: String) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            repository.deleteProject(projectId)
-            val updated = repository.listProjects()
+        // Soft delete -> Archive. Cancel any pending debounced save first so it can't recreate the file.
+        autoSaveJob?.cancel()
+        lifecycleScope.launch(repoDispatcher) {
+            repository.archiveProject(projectId)
+            refreshProjectLists()
             withContext(Dispatchers.Main) {
-                viewModel.setProjectsList(updated)
+                viewModel.showMessage("Đã chuyển vào Lưu trữ — có thể khôi phục bất cứ lúc nào")
             }
+        }
+    }
+
+    private fun restoreArchivedProject(projectId: String) {
+        lifecycleScope.launch(repoDispatcher) {
+            repository.restoreArchivedProject(projectId)
+            refreshProjectLists()
+            withContext(Dispatchers.Main) { viewModel.showMessage("Đã khôi phục dự án") }
+        }
+    }
+
+    private fun deleteArchivedPermanently(projectId: String) {
+        lifecycleScope.launch(repoDispatcher) {
+            repository.deleteArchivedProjectPermanently(projectId)
+            refreshProjectLists()
+        }
+    }
+
+    private suspend fun refreshProjectLists() {
+        val active = repository.listProjects()
+        val archived = repository.listArchivedProjects()
+        withContext(Dispatchers.Main) {
+            viewModel.setProjectsList(active)
+            viewModel.setArchivedProjectsList(archived)
         }
     }
 
@@ -543,7 +660,7 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 result.onSuccess { doc ->
                     viewModel.openDocumentInEditor(doc, "Đã mở bản vẽ (${doc.layers.size} layer)")
-                    lifecycleScope.launch(Dispatchers.IO) {
+                    lifecycleScope.launch(repoDispatcher) {
                         repository.saveProject(doc)
                         val list = repository.listProjects()
                         withContext(Dispatchers.Main) { viewModel.setProjectsList(list) }
@@ -573,16 +690,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            val state = viewModel.uiState.value
+            applySystemBars(
+                immersive = state.screenRoute == ScreenRoute.EDITOR && state.isImmersiveMode,
+                darkTheme = state.effectiveDarkTheme
+            )
+        }
+    }
+
     private fun applySystemBars(immersive: Boolean, darkTheme: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = !darkTheme
         controller.isAppearanceLightNavigationBars = !darkTheme
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // Always hide status bar across the app (covers status bar & keeps below punch hole)
+        controller.hide(WindowInsetsCompat.Type.statusBars())
         if (immersive) {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
         } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.show(WindowInsetsCompat.Type.navigationBars())
         }
     }
 

@@ -70,15 +70,20 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Sửa lỗi Dark Mode & tối ưu UI**:
-            - Sửa lỗi icon bị tối/chìm khi bật Dark Mode; tự động theo **Dark/Light Mode của hệ thống** (có thể đổi thủ công trong Cài đặt).
-            - Di chuyển nút **Layers** xuống góc phải ngay phía trên thanh công cụ dưới; bỏ icon S Pen thừa ở góc trên.
-            - Đổi hình thoi thành **Tam giác** trên thanh công cụ (Bút, Tẩy, Vuông, Tròn, Tam giác, Mũi tên, Đường thẳng, Chữ, Chọn).
-          - **Page Mode nhiều trang**: mặc định tạo sẵn **10 trang**, có thanh chuyển trang \`‹ 1/10 ›\` và nút \`+\` thêm trang mới.
-          - **Menu Dự án & Auto-Save**: màn hình quản lý nhiều dự án ngoài, thoát ra là tự động lưu.
-          - **Tùy chỉnh thao tác ngón tay & ưu tiên S Pen**: mặc định S Pen luôn vẽ, 1 ngón kéo di chuyển canvas (Pan), chạm 2 ngón Undo, chạm 3 ngón Redo (tùy chỉnh trong Cài đặt).
-          - **Tự mở app khi rút S Pen (Shizuku — Không cần Root)**: tích hợp trực tiếp từ S Pen Launch Lab, hỗ trợ cả shortcut màn hình khóa (\`ROLE_NOTES\`).
-          - **Auto Update trong app**: tự kiểm tra bản mới từ GitHub Releases và cài đè trực tiếp.
+          - **Page Mode cuộn dọc như PDF**:
+            - Hiển thị liên tục tất cả các trang xếp dọc (10 trang mặc định + nút thêm trang); chạm viết trực tiếp lên bất kỳ trang nào đang hiển thị.
+            - **1 ngón kéo** = cuộn dọc mượt giữa các trang (khóa lệch ngang); **2 ngón** = pan tự do & phóng to/thu nhỏ.
+          - **Luôn Full Screen né punch-hole & Chế độ ẩn toàn bộ UI**:
+            - Luôn ẩn thanh trạng thái điện thoại và tự né camera đục lỗ (punch-hole) ở cạnh trên.
+            - Bấm nút **Toàn màn hình** để ẩn sạch toàn bộ UI viết vẽ thoải mái — chỉ giữ đúng **2 nút chuyển Bút ↔ Tẩy** gọn ở góc dưới phải.
+          - **Lưu trữ thay vì xóa hẳn (Archive / Soft Delete)**:
+            - Xóa dự án ở Menu ngoài sẽ chuyển vào tab **Lưu trữ** (không mất file); hỗ trợ **Khôi phục** bất cứ lúc nào hoặc xóa vĩnh viễn khi xác nhận trong tab Lưu trữ.
+          - **Tự sửa hình thông minh kiểu Procreate (QuickShape)**:
+            - Vẽ bằng bút rồi **giữ yên đầu bút ~0.4s** để tự nắn thành **Đường thẳng**, **Hình elip**, **Hình chữ nhật**, **Hình tam giác** giữ nguyên dáng vừa vẽ.
+            - **Giữ thêm ~0.5s** (hoặc chạm thêm 1 ngón tay khi đang giữ bút) để khóa tỉ lệ đều: **Elip → Hình tròn**, **Chữ nhật → Hình vuông**, **Tam giác đều**, **Đường thẳng khóa góc 15°**; kéo trước khi nhấc bút để chỉnh kích thước trực tiếp.
+          - **Nhận diện chữ viết tay Tiếng Việt + Tiếng Anh → 1 dòng Text font Script (Offline)**:
+            - Tích hợp **ML Kit Digital Ink** (model \`vi\` chạy 100% offline sau khi tải ~20 MB một lần) + font viết tay Việt hóa chuẩn (**Mali**).
+            - Nút nổi **\`Aa → Chữ\`** ngay phía trên thanh công cụ dưới + tùy chọn **Tự động đổi chữ sau khi ngừng viết** trong Cài đặt (bấm Undo để quay lại nét gốc).
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

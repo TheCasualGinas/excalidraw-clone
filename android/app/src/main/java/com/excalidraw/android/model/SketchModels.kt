@@ -83,12 +83,24 @@ enum class FingerGestureAction(val label: String) {
     NONE("Tắt (Bỏ qua)")
 }
 
+@Serializable
+enum class TextFontStyle {
+    SCRIPT,
+    VIRGIL
+}
+
 data class GestureSettings(
     /** When true (default), S Pen always draws and finger gestures follow the customizable rules below. */
     val stylusPriority: Boolean = true,
     val oneFingerDrag: FingerGestureAction = FingerGestureAction.PAN,
     val twoFingerTap: FingerGestureAction = FingerGestureAction.UNDO,
-    val threeFingerTap: FingerGestureAction = FingerGestureAction.REDO
+    val threeFingerTap: FingerGestureAction = FingerGestureAction.REDO,
+    /** Procreate-style QuickShape: draw freehand and hold still to snap to Line / Ellipse / Rect / Triangle. */
+    val quickShapeEnabled: Boolean = true,
+    /** Show 1-tap "Aa -> Chữ" pill after writing strokes to convert Vietnamese/English handwriting to Script text. */
+    val handwritingToTextEnabled: Boolean = true,
+    /** When enabled, automatically converts a handwritten line to Script text ~1.2s after pausing. */
+    val autoConvertHandwriting: Boolean = false
 ) {
     companion object {
         val oneFingerDragOptions = listOf(
@@ -364,6 +376,7 @@ sealed class SketchElement {
         override val height: Float,
         val text: String,
         val fontSize: Float = 28f,
+        val fontStyle: TextFontStyle = TextFontStyle.SCRIPT,
         override val strokeColor: Int,
         override val strokeWidth: Float = 1f,
         override val opacity: Float = 1f,
@@ -431,7 +444,8 @@ data class ProjectSummary(
     val updatedAt: Long,
     val canvasMode: CanvasMode = CanvasMode.INFINITE,
     val pageCount: Int = 1,
-    val elementCount: Int = 0
+    val elementCount: Int = 0,
+    val archivedAt: Long = 0L
 )
 
 @Serializable
@@ -540,6 +554,24 @@ data class SketchDocument(
         return result
     }
 
+    fun pageTopY(pageIndex: Int): Float =
+        if (canvasMode == CanvasMode.PAGE) pageIndex.coerceAtLeast(0) * (pageHeight + PAGE_VERTICAL_GAP) else 0f
+
+    fun totalPagesWorldHeight(): Float =
+        if (canvasMode == CanvasMode.PAGE) {
+            pageCount * pageHeight + max(0, pageCount - 1) * PAGE_VERTICAL_GAP
+        } else {
+            pageHeight
+        }
+
+    fun pageIndexForWorldY(worldY: Float): Int {
+        if (canvasMode != CanvasMode.PAGE || pageCount <= 1) return 0
+        val stride = pageHeight + PAGE_VERTICAL_GAP
+        return kotlin.math.floor((worldY + PAGE_VERTICAL_GAP * 0.5f) / stride)
+            .toInt()
+            .coerceIn(0, pageCount - 1)
+    }
+
     fun toSummary(): ProjectSummary = ProjectSummary(
         id = id,
         title = title,
@@ -552,6 +584,7 @@ data class SketchDocument(
     companion object {
         const val DEFAULT_PAGE_WIDTH = 824f
         const val DEFAULT_PAGE_HEIGHT = 1166f
+        const val PAGE_VERTICAL_GAP = 48f
         const val DEFAULT_PAGE_MODE_COUNT = 10
 
         fun createNew(
