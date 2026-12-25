@@ -105,7 +105,9 @@ data class GestureSettings(
     /** S Pen side button behavior: defaults to click-to-toggle Pen <-> Eraser. */
     val sPenButtonMode: SPenButtonMode = SPenButtonMode.TOGGLE_PEN_ERASER,
     /** Procreate-style QuickShape: draw freehand and hold still to snap to Line / Ellipse / Rect / Triangle. */
-    val quickShapeEnabled: Boolean = true
+    val quickShapeEnabled: Boolean = true,
+    /** S Pen pressure-sensitive stroke width (smoothed with hysteresis); disable for 100% uniform ink like finger. */
+    val stylusPressureEnabled: Boolean = true
 ) {
     companion object {
         val oneFingerDragOptions = listOf(

@@ -69,15 +69,13 @@ jobs:
           LAB_APK="spenlab/build/outputs/apk/release/spen-launch-lab-${LAB_TAG}.apk"
 
           cat <<EOF > /tmp/release-notes.md
-          ### Excalidraw Clone Android ${TAG} — Đại tu hiệu năng toàn app (Zero-Lag S Pen)
-          - **Tạm dừng \`getevent\` Shizuku khi app đang mở**:
-            - Trên Note 10, cảm biến rút bút nằm chung node \`sec_e-pen\` với bảng vẽ Wacom 240Hz — trước đây mỗi lần di/viết bút đều bắn 1.500–2.000 dòng/giây qua Shizuku gây nghẽn CPU. Giờ app tự tạm dừng \`getevent\` khi đang mở trên màn hình (0% CPU khi vẽ) và tự bật lại tức thì ngay khi bạn thoát app / tắt màn hình.
-          - **Xóa bỏ triệt để hiện tượng giật sau mỗi nét bút (Two-Tier Active Cache)**:
-            - Trước đây mỗi lần nhấc bút (\`ACTION_UP\`) GPU phải xóa và vẽ lại toàn bộ FBO 1080×2280 chứa tất cả nét cũ. Giờ các nét mới được vẽ trực tiếp O(1) qua tầng đuôi nhẹ (không cấp phát FBO) và chỉ gộp vào cache nền khi bạn ngừng tay >0.85s.
-          - **Nền chấm / ô vuông / dòng kẻ bằng \`BitmapShader\` 1 lệnh vẽ GPU**:
-            - Thay thế vòng lặp vẽ 1.500–7.300 chấm anti-aliased bằng 1 hình chữ nhật \`BitmapShader\` siêu nhẹ (<0.05ms), cuộn trang & chỉnh **Cỡ ô nền** mượt tức thì.
-          - **0 Compose Recomposition khi vẽ & cuộn + bỏ đổ bóng thừa trên thanh nổi**:
-            - Đẩy dữ liệu trực tiếp vào \`SketchCanvasView\` không qua Compose \`update\`, tách nhỏ các nhánh state độc lập, đổi so sánh tài liệu sang O(1) (\`!==\`), khôi phục \`requestUnbufferedDispatch\` cho S Pen và giới hạn mỗi bucket nét vẽ 24 đoạn tránh tái tessellation O(N²).
+          ### Excalidraw Clone Android ${TAG} — Fix triệt để lỗi "Vẽ tay mượt, bút S Pen giật"
+          - **Gỡ bỏ \`requestUnbufferedDispatch\` gây giật lệch nhịp 240Hz ↔ 60Hz**:
+            - Trên màn hình 60Hz với bảng vẽ Wacom 240Hz, \`requestUnbufferedDispatch\` vô hiệu hóa bộ VSync resampling của Android khiến nét S Pen bị nhảy nhịp giật cục trong khi vẽ tay mượt. Giờ S Pen đi qua đúng ống VSync mượt y như vẽ tay (vẫn giữ trọn vẹn mọi điểm cong lịch sử 240Hz).
+          - **Sửa lỗi phân mảnh 40–80 \`Path\` trên mỗi nét S Pen & nhảy độ dày khi nhấc bút**:
+            - Do lực nhấn S Pen dao động 240Hz nên mỗi nét bút trước đây bị xé nhỏ thành hàng chục lệnh \`drawPath\` riêng lẻ, đồng thời công thức lực nhấn lúc đang vẽ (\`0.95x\`) lệch với lúc nhấc bút (\`1.15x\`). Giờ đã đồng nhất công thức + lọc trễ lực nhấn (hysteresis) giảm 40× lệnh vẽ GPU, nét bút mượt như vẽ tay.
+          - **Thêm công tắc "Cảm ứng lực nhấn bút S Pen"** trong Cài đặt (bật để đậm/nhạt theo lực đè mượt mà; tắt để nét đều tăm tắp 1 \`Path\` duy nhất y hệt vẽ tay).
+          - **Giảm tải sự kiện Hover 240Hz & lọc nhiễu Wacom 2.4px + ưu tiên S Pen kể cả khi tì cổ tay trước**.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

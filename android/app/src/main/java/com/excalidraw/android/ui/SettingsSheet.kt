@@ -131,6 +131,13 @@ fun SettingsBottomSheet(
                 onCheckedChange = { onUpdateGestures(gestureSettings.copy(stylusPriority = it)) }
             )
 
+            SettingSwitchRow(
+                title = "Cảm ứng lực nhấn bút S Pen",
+                subtitle = "Tự động đậm/nhạt theo lực đè bút (tắt đi để nét đều tăm tắp siêu mượt như vẽ tay)",
+                checked = gestureSettings.stylusPressureEnabled,
+                onCheckedChange = { onUpdateGestures(gestureSettings.copy(stylusPressureEnabled = it)) }
+            )
+
             if (gestureSettings.stylusPriority) {
                 GestureSelectorRow(
                     title = "Kéo 1 ngón tay",

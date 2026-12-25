@@ -170,6 +170,8 @@ class SketchCanvasView(
     private var hoverVisible = false
     private var hoverScreenX = 0f
     private var hoverScreenY = 0f
+    private var lastHoverInvalidateMs: Long = 0L
+    private var lastStrokeUpTimestampMs: Long = 0L
 
     private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -347,30 +349,36 @@ class SketchCanvasView(
     override fun onHoverEvent(event: MotionEvent): Boolean {
         val toolType = if (event.pointerCount > 0) event.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
         if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
-            lastStylusTimestampMs = SystemClock.uptimeMillis()
+            val now = SystemClock.uptimeMillis()
+            lastStylusTimestampMs = now
             val sidePressed = isStylusSideButtonPressed(event) || toolType == MotionEvent.TOOL_TYPE_ERASER
             processStylusSideButton(sidePressed)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE -> {
+                    // Suppress hover redraw storms immediately after pen lift or faster than 30fps
+                    if (now - lastStrokeUpTimestampMs < 120L) return true
                     val dx = abs(event.x - hoverScreenX)
                     val dy = abs(event.y - hoverScreenY)
                     val wasVisible = hoverVisible
                     hoverVisible = true
-                    if (!wasVisible || dx >= 3f || dy >= 3f) {
+                    if (!wasVisible || ((dx >= 6f || dy >= 6f) && (now - lastHoverInvalidateMs >= 32L))) {
                         hoverScreenX = event.x
                         hoverScreenY = event.y
-                        invalidate()
+                        lastHoverInvalidateMs = now
+                        postInvalidateOnAnimation()
                     }
                     return true
                 }
 
                 MotionEvent.ACTION_HOVER_EXIT -> {
-                    hoverVisible = false
+                    if (hoverVisible) {
+                        hoverVisible = false
+                        postInvalidateOnAnimation()
+                    }
                     wasStylusButtonPressed = false
                     updateSideButtonState(false)
-                    invalidate()
                     return true
                 }
             }
@@ -378,11 +386,23 @@ class SketchCanvasView(
         return super.onHoverEvent(event)
     }
 
+    private fun findStylusPointerIndex(event: MotionEvent): Int {
+        val count = event.pointerCount
+        for (i in 0 until count) {
+            val tt = event.getToolType(i)
+            if (tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER) {
+                return i
+            }
+        }
+        return -1
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        val primaryToolType = event.getToolType(0)
-        val isStylus = primaryToolType == MotionEvent.TOOL_TYPE_STYLUS ||
-            primaryToolType == MotionEvent.TOOL_TYPE_ERASER
+        val stylusIndex = findStylusPointerIndex(event)
+        val isStylus = stylusIndex >= 0
+        val ptrIdx = if (isStylus) stylusIndex else 0
+        val primaryToolType = event.getToolType(ptrIdx)
 
         if (action == MotionEvent.ACTION_DOWN) {
             removeCallbacks(idleTailFlushRunnable)
@@ -392,8 +412,16 @@ class SketchCanvasView(
             lastStylusTimestampMs = SystemClock.uptimeMillis()
             hoverVisible = false
             resetMultiTouchTap()
-            if (action == MotionEvent.ACTION_DOWN) {
-                requestUnbufferedDispatch(event)
+            // NOTE: Intentionally do NOT call requestUnbufferedDispatch(event).
+            // On 60Hz screens with a 240Hz Wacom digitizer, unbuffered dispatch disables Android's
+            // VSync input resampling and causes 60Hz beat-frequency micro-stutter on S Pen strokes.
+            // If palm touched first and started PAN_ZOOM before S Pen touched down, hand off cleanly to stylus.
+            if (interaction == Interaction.PAN_ZOOM &&
+                (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_DOWN)
+            ) {
+                interaction = Interaction.NONE
+                panPointerCount = 0
+                pinchLastSpan = 0f
             }
         }
 
@@ -540,13 +568,29 @@ class SketchCanvasView(
             else -> activeTool
         }
 
-        when (action) {
+        val isStylusStart = isStylus &&
+            action == MotionEvent.ACTION_POINTER_DOWN &&
+            event.actionIndex == ptrIdx &&
+            interaction == Interaction.NONE
+        val isStylusLift = isStylus &&
+            action == MotionEvent.ACTION_POINTER_UP &&
+            event.actionIndex == ptrIdx
+        val effectiveAction = when {
+            isStylusStart -> MotionEvent.ACTION_DOWN
+            isStylusLift -> MotionEvent.ACTION_UP
+            else -> action
+        }
+
+        when (effectiveAction) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
 
+                val sx = event.getX(ptrIdx)
+                val sy = event.getY(ptrIdx)
+
                 // In vertical PDF Page Mode, touching/writing on another visible page activates it immediately
                 if (document.canvasMode == CanvasMode.PAGE && document.pages.isNotEmpty()) {
-                    val rawWorldY = viewport.screenToWorldY(event.y)
+                    val rawWorldY = viewport.screenToWorldY(sy)
                     val touchedPage = document.pageIndexForWorldY(rawWorldY)
                     if (touchedPage != document.currentPageIndex && touchedPage in document.pages.indices) {
                         val targetPage = document.pages[touchedPage]
@@ -560,9 +604,9 @@ class SketchCanvasView(
                     }
                 }
 
-                val wx = viewport.screenToWorldX(event.x)
-                val wy = screenToPageLocalY(event.y)
-                val pressure = extractPressure(event, isStylus)
+                val wx = viewport.screenToWorldX(sx)
+                val wy = screenToPageLocalY(sy)
+                val pressure = extractPressure(event, ptrIdx, isStylus)
 
                 if (effectiveTool == ToolType.SELECT) {
                     handleSelectDown(wx, wy)
@@ -586,8 +630,8 @@ class SketchCanvasView(
                         clearQuickShape()
                         liveFreeDrawPoints.add(SketchPoint(wx, wy, pressure))
                         liveStrokeBuilder.start(wx, wy, pressure)
-                        quickShapeHoldAnchorScreenX = event.x
-                        quickShapeHoldAnchorScreenY = event.y
+                        quickShapeHoldAnchorScreenX = sx
+                        quickShapeHoldAnchorScreenY = sy
                         if (gestureSettings.quickShapeEnabled) {
                             postDelayed(quickShapeSnapRunnable, 420L)
                         }
@@ -671,6 +715,8 @@ class SketchCanvasView(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                val sx = event.getX(ptrIdx)
+                val sy = event.getY(ptrIdx)
                 when (interaction) {
                     Interaction.PAN_ZOOM -> updatePanZoom(event)
 
@@ -680,33 +726,34 @@ class SketchCanvasView(
                             liveFreeDrawPoints.clear()
                             liveStrokeBuilder.clear()
                             interaction = Interaction.ERASE
-                            val wx = viewport.screenToWorldX(event.x)
-                            val wy = screenToPageLocalY(event.y)
+                            val wx = viewport.screenToWorldX(sx)
+                            val wy = screenToPageLocalY(sy)
                             lastEraseWorldX = wx
                             lastEraseWorldY = wy
                             sweepErase(wx, wy, wx, wy)
                             invalidate()
                             return true
                         }
+                        val usePressure = isStylus && gestureSettings.stylusPressureEnabled
                         val historySize = event.historySize
                         for (h in 0 until historySize) {
-                            val hx = viewport.screenToWorldX(event.getHistoricalX(0, h))
-                            val hy = screenToPageLocalY(event.getHistoricalY(0, h))
-                            val hp = if (isStylus) event.getHistoricalPressure(0, h).coerceIn(0.05f, 1f) else 0.5f
-                            appendLivePointFiltered(hx, hy, hp)
+                            val hx = viewport.screenToWorldX(event.getHistoricalX(ptrIdx, h))
+                            val hy = screenToPageLocalY(event.getHistoricalY(ptrIdx, h))
+                            val hp = if (usePressure) event.getHistoricalPressure(ptrIdx, h).coerceIn(0.05f, 1f) else 0.5f
+                            appendLivePointFiltered(hx, hy, hp, isStylus)
                         }
-                        val wx = viewport.screenToWorldX(event.x)
-                        val wy = screenToPageLocalY(event.y)
-                        appendLivePointFiltered(wx, wy, extractPressure(event, isStylus))
+                        val wx = viewport.screenToWorldX(sx)
+                        val wy = screenToPageLocalY(sy)
+                        appendLivePointFiltered(wx, wy, extractPressure(event, ptrIdx, isStylus), isStylus)
 
                         if (gestureSettings.quickShapeEnabled) {
                             val movedFromAnchor = hypot(
-                                event.x - quickShapeHoldAnchorScreenX,
-                                event.y - quickShapeHoldAnchorScreenY
+                                sx - quickShapeHoldAnchorScreenX,
+                                sy - quickShapeHoldAnchorScreenY
                             )
                             if (movedFromAnchor > holdSlopPx) {
-                                quickShapeHoldAnchorScreenX = event.x
-                                quickShapeHoldAnchorScreenY = event.y
+                                quickShapeHoldAnchorScreenX = sx
+                                quickShapeHoldAnchorScreenY = sy
                                 removeCallbacks(quickShapeSnapRunnable)
                                 postDelayed(quickShapeSnapRunnable, 420L)
                             }
@@ -716,13 +763,13 @@ class SketchCanvasView(
 
                     Interaction.QUICK_SHAPE_EDIT -> {
                         val movedFromAnchor = hypot(
-                            event.x - quickShapeHoldAnchorScreenX,
-                            event.y - quickShapeHoldAnchorScreenY
+                            sx - quickShapeHoldAnchorScreenX,
+                            sy - quickShapeHoldAnchorScreenY
                         )
                         if (movedFromAnchor > holdSlopPx) {
                             removeCallbacks(quickShapeRegularizeRunnable)
-                            val wx = viewport.screenToWorldX(event.x)
-                            val wy = screenToPageLocalY(event.y)
+                            val wx = viewport.screenToWorldX(sx)
+                            val wy = screenToPageLocalY(sy)
                             val base = quickShapeBase
                             val wasRegular = quickShapeCurrent?.isRegular == true
                             if (base != null) {
@@ -741,14 +788,14 @@ class SketchCanvasView(
                     Interaction.ERASE -> {
                         val historySize = event.historySize
                         for (h in 0 until historySize) {
-                            val hx = viewport.screenToWorldX(event.getHistoricalX(0, h))
-                            val hy = screenToPageLocalY(event.getHistoricalY(0, h))
+                            val hx = viewport.screenToWorldX(event.getHistoricalX(ptrIdx, h))
+                            val hy = screenToPageLocalY(event.getHistoricalY(ptrIdx, h))
                             sweepErase(lastEraseWorldX, lastEraseWorldY, hx, hy)
                             lastEraseWorldX = hx
                             lastEraseWorldY = hy
                         }
-                        val wx = viewport.screenToWorldX(event.x)
-                        val wy = screenToPageLocalY(event.y)
+                        val wx = viewport.screenToWorldX(sx)
+                        val wy = screenToPageLocalY(sy)
                         sweepErase(lastEraseWorldX, lastEraseWorldY, wx, wy)
                         lastEraseWorldX = wx
                         lastEraseWorldY = wy
@@ -756,8 +803,8 @@ class SketchCanvasView(
                     }
 
                     Interaction.DRAW_SHAPE -> {
-                        val wx = viewport.screenToWorldX(event.x)
-                        val wy = screenToPageLocalY(event.y)
+                        val wx = viewport.screenToWorldX(sx)
+                        val wy = screenToPageLocalY(sy)
                         liveShapePreview = liveShapePreview?.copy(
                             width = wx - dragStartWorldX,
                             height = wy - dragStartWorldY
@@ -766,8 +813,8 @@ class SketchCanvasView(
                     }
 
                     Interaction.DRAW_LINEAR -> {
-                        val wx = viewport.screenToWorldX(event.x)
-                        val wy = screenToPageLocalY(event.y)
+                        val wx = viewport.screenToWorldX(sx)
+                        val wy = screenToPageLocalY(sy)
                         liveLinearPreview = liveLinearPreview?.let { current ->
                             val dx = wx - dragStartWorldX
                             val dy = wy - dragStartWorldY
@@ -781,8 +828,8 @@ class SketchCanvasView(
                     }
 
                     Interaction.SELECT_DRAG -> {
-                        val wx = viewport.screenToWorldX(event.x)
-                        val wy = screenToPageLocalY(event.y)
+                        val wx = viewport.screenToWorldX(sx)
+                        val wy = screenToPageLocalY(sy)
                         dragAccumDx = wx - dragStartWorldX
                         dragAccumDy = wy - dragStartWorldY
                         invalidate()
@@ -790,8 +837,8 @@ class SketchCanvasView(
 
                     Interaction.SELECT_RESIZE -> {
                         val el = resizingElement ?: return true
-                        val wx = viewport.screenToWorldX(event.x)
-                        val wy = screenToPageLocalY(event.y)
+                        val wx = viewport.screenToWorldX(sx)
+                        val wy = screenToPageLocalY(sy)
                         val rawW = max(36f, wx - el.x)
                         val rawH = max(36f, wy - el.y)
                         if (el is SketchElement.Image && el.width > 1f && el.height > 1f) {
@@ -813,18 +860,22 @@ class SketchCanvasView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(quickShapeSnapRunnable)
                 removeCallbacks(quickShapeRegularizeRunnable)
+                val isCommitUp = effectiveAction == MotionEvent.ACTION_UP
+                if (isStylus) {
+                    lastStrokeUpTimestampMs = SystemClock.uptimeMillis()
+                }
                 when (interaction) {
                     Interaction.PAN_ZOOM -> finishPanZoom()
 
                     Interaction.DRAW_PEN -> {
                         clearQuickShape()
-                        if (liveFreeDrawPoints.isNotEmpty() && action == MotionEvent.ACTION_UP) {
+                        if (liveFreeDrawPoints.isNotEmpty() && isCommitUp) {
                             val el = SketchElement.FreeDraw.fromWorldPoints(
                                 worldPoints = liveFreeDrawPoints.toList(),
                                 strokeColor = strokeColor,
                                 strokeWidth = strokeWidth,
                                 opacity = 1f,
-                                simulatePressure = !isStylus
+                                simulatePressure = !isStylus || !gestureSettings.stylusPressureEnabled
                             )
                             liveFreeDrawPoints.clear()
                             liveStrokeBuilder.clear()
@@ -842,7 +893,7 @@ class SketchCanvasView(
                         val snapped = quickShapeCurrent
                         clearQuickShape()
                         interaction = Interaction.NONE
-                        if (snapped != null && action == MotionEvent.ACTION_UP) {
+                        if (snapped != null && isCommitUp) {
                             val el = snapped.toSketchElement(
                                 strokeColor = strokeColor,
                                 fillColor = fillColor,
@@ -859,7 +910,7 @@ class SketchCanvasView(
                         val toErase = pendingEraseIds.toSet()
                         pendingEraseIds.clear()
                         interaction = Interaction.NONE
-                        if (toErase.isNotEmpty() && action == MotionEvent.ACTION_UP) {
+                        if (toErase.isNotEmpty() && isCommitUp) {
                             onElementsErased?.invoke(toErase)
                         } else {
                             cacheManager.syncCaches(document, viewport, emptySet())
@@ -870,7 +921,7 @@ class SketchCanvasView(
                         val shape = liveShapePreview?.normalized()
                         liveShapePreview = null
                         interaction = Interaction.NONE
-                        if (shape != null && action == MotionEvent.ACTION_UP &&
+                        if (shape != null && isCommitUp &&
                             (shape.width >= 4f || shape.height >= 4f)
                         ) {
                             onElementCommitted?.invoke(shape)
@@ -881,7 +932,7 @@ class SketchCanvasView(
                         val linear = liveLinearPreview
                         liveLinearPreview = null
                         interaction = Interaction.NONE
-                        if (linear != null && action == MotionEvent.ACTION_UP &&
+                        if (linear != null && isCommitUp &&
                             hypot(linear.width, linear.height) >= 4f
                         ) {
                             onElementCommitted?.invoke(linear)
@@ -896,7 +947,7 @@ class SketchCanvasView(
                         dragAccumDx = 0f
                         dragAccumDy = 0f
                         interaction = Interaction.NONE
-                        if (el != null && action == MotionEvent.ACTION_UP &&
+                        if (el != null && isCommitUp &&
                             (abs(dx) > 1f || abs(dy) > 1f)
                         ) {
                             onElementMoved?.invoke(el.id, dx, dy)
@@ -909,7 +960,7 @@ class SketchCanvasView(
                         val nh = resizePreviewHeight
                         resizingElement = null
                         interaction = Interaction.NONE
-                        if (el != null && action == MotionEvent.ACTION_UP && nw >= 36f && nh >= 36f) {
+                        if (el != null && isCommitUp && nw >= 36f && nh >= 36f) {
                             onElementResized?.invoke(el.id, nw, nh)
                         }
                     }
@@ -981,8 +1032,8 @@ class SketchCanvasView(
         }
     }
 
-    private fun appendLivePointFiltered(wx: Float, wy: Float, pressure: Float) {
-        val minDist = 1.6f / viewport.zoom
+    private fun appendLivePointFiltered(wx: Float, wy: Float, pressure: Float, isStylus: Boolean = false) {
+        val minDist = (if (isStylus) 2.4f else 1.6f) / viewport.zoom
         if (liveFreeDrawPoints.isNotEmpty()) {
             val last = liveFreeDrawPoints.last()
             if (hypot(wx - last.x, wy - last.y) < minDist) return
@@ -1272,9 +1323,9 @@ class SketchCanvasView(
         }
     }
 
-    private fun extractPressure(event: MotionEvent, isStylus: Boolean): Float {
-        if (!isStylus) return 0.5f
-        val p = event.pressure
+    private fun extractPressure(event: MotionEvent, pointerIndex: Int, isStylus: Boolean): Float {
+        if (!isStylus || !gestureSettings.stylusPressureEnabled) return 0.5f
+        val p = event.getPressure(pointerIndex)
         return if (p <= 0f) 0.5f else p.coerceIn(0.05f, 1.0f)
     }
 

@@ -562,23 +562,23 @@ class SketchRenderer(context: Context? = null) {
             }
             val midX = (prevX + x) * 0.5f
             val midY = (prevY + y) * 0.5f
-            smoothedPressure = smoothedPressure * 0.65f + pressure * 0.35f
-            val rawW = max(1f, baseStrokeWidth * (0.45f + smoothedPressure.coerceIn(0.05f, 1f) * 0.95f))
-            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
+            // Heavy EMA + width hysteresis prevents 240Hz Wacom pressure noise from splitting 1 stroke into 60 tiny Paths
+            smoothedPressure = smoothedPressure * 0.82f + pressure * 0.18f
+            val rawW = max(1f, baseStrokeWidth * unifiedPressureScale(smoothedPressure))
+            val widthHysteresis = max(0.85f, baseStrokeWidth * 0.16f)
 
             val curBucket = if (activeBucketCount > 0) buckets[activeBucketCount - 1] else null
-            if (curBucket == null ||
-                quantizedW != currentBucketWidth ||
-                curBucket.segmentCount >= MAX_SEGMENTS_PER_BUCKET
-            ) {
+            val widthChanged = curBucket == null || kotlin.math.abs(rawW - currentBucketWidth) >= widthHysteresis
+            if (curBucket == null || widthChanged || curBucket.segmentCount >= MAX_SEGMENTS_PER_BUCKET) {
+                val chosenW = if (widthChanged) kotlin.math.round(rawW * 2f) / 2f else currentBucketWidth
                 val bucket = obtainBucket(activeBucketCount)
-                bucket.strokeWidth = quantizedW
+                bucket.strokeWidth = chosenW
                 bucket.segmentCount = 1
                 bucket.path.reset()
                 bucket.path.moveTo(prevMidX, prevMidY)
                 bucket.path.quadTo(prevX, prevY, midX, midY)
                 activeBucketCount++
-                currentBucketWidth = quantizedW
+                currentBucketWidth = chosenW
             } else {
                 curBucket.path.quadTo(prevX, prevY, midX, midY)
                 curBucket.segmentCount++
@@ -708,12 +708,13 @@ class SketchRenderer(context: Context? = null) {
         points: List<SketchPoint>,
         strokeWidth: Float
     ): List<FreeDrawPathBucket> {
-        val result = ArrayList<FreeDrawPathBucket>(8)
+        val result = ArrayList<FreeDrawPathBucket>(4)
         var prevX = points[0].x
         var prevY = points[0].y
         var prevMidX = prevX
         var prevMidY = prevY
         var smoothedP = points[0].pressure
+        val widthHysteresis = max(0.85f, strokeWidth * 0.16f)
         var currentBucket: FreeDrawPathBucket? = null
 
         for (i in 1 until points.size) {
@@ -722,16 +723,16 @@ class SketchRenderer(context: Context? = null) {
             val cy = pt.y
             val mx = (prevX + cx) * 0.5f
             val my = (prevY + cy) * 0.5f
-            smoothedP = smoothedP * 0.65f + pt.pressure * 0.35f
+            smoothedP = smoothedP * 0.82f + pt.pressure * 0.18f
             val rawW = max(1f, strokeWidth * pressureScale(smoothedP))
-            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
 
             val cur = currentBucket
-            if (cur == null || cur.strokeWidth != quantizedW) {
+            if (cur == null || kotlin.math.abs(rawW - cur.strokeWidth) >= widthHysteresis) {
+                val chosenW = kotlin.math.round(rawW * 2f) / 2f
                 val p = Path()
                 p.moveTo(prevMidX, prevMidY)
                 p.quadTo(prevX, prevY, mx, my)
-                val next = FreeDrawPathBucket(quantizedW, p)
+                val next = FreeDrawPathBucket(chosenW, p)
                 result.add(next)
                 currentBucket = next
             } else {
@@ -778,6 +779,7 @@ class SketchRenderer(context: Context? = null) {
         var prevMidX = prevX
         var prevMidY = prevY
         var smoothedP = points[0].pressure
+        val widthHysteresis = max(0.85f, strokeWidth * 0.16f)
 
         var batchWidth = -1f
         var hasBatchSegments = false
@@ -789,22 +791,21 @@ class SketchRenderer(context: Context? = null) {
             val cy = offsetY + pt.y
             val mx = (prevX + cx) * 0.5f
             val my = (prevY + cy) * 0.5f
-            smoothedP = smoothedP * 0.65f + pt.pressure * 0.35f
+            smoothedP = smoothedP * 0.82f + pt.pressure * 0.18f
             val rawW = max(1f, strokeWidth * pressureScale(smoothedP))
-            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
 
             if (!hasBatchSegments) {
-                batchWidth = quantizedW
+                batchWidth = kotlin.math.round(rawW * 2f) / 2f
                 reusablePath.reset()
                 reusablePath.moveTo(prevMidX, prevMidY)
                 reusablePath.quadTo(prevX, prevY, mx, my)
                 hasBatchSegments = true
-            } else if (quantizedW == batchWidth) {
+            } else if (kotlin.math.abs(rawW - batchWidth) < widthHysteresis) {
                 reusablePath.quadTo(prevX, prevY, mx, my)
             } else {
                 strokePaint.strokeWidth = batchWidth
                 canvas.drawPath(reusablePath, strokePaint)
-                batchWidth = quantizedW
+                batchWidth = kotlin.math.round(rawW * 2f) / 2f
                 reusablePath.reset()
                 reusablePath.moveTo(prevMidX, prevMidY)
                 reusablePath.quadTo(prevX, prevY, mx, my)
@@ -1072,8 +1073,12 @@ class SketchRenderer(context: Context? = null) {
         }
     }
 
-    private fun pressureScale(pressure: Float): Float {
-        val p = pressure.coerceIn(0.05f, 1.0f)
-        return 0.45f + p * 1.15f
+    private fun pressureScale(pressure: Float): Float = unifiedPressureScale(pressure)
+
+    companion object {
+        internal fun unifiedPressureScale(pressure: Float): Float {
+            val p = pressure.coerceIn(0.05f, 1.0f)
+            return 0.65f + p * 0.70f
+        }
     }
 }

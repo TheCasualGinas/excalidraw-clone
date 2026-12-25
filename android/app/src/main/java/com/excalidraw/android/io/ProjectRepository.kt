@@ -244,13 +244,15 @@ class ProjectRepository(private val context: Context) {
             )
         }.getOrDefault(com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER)
         val quickShape = prefs.getBoolean("gesture_quick_shape", true)
+        val stylusPressure = prefs.getBoolean("gesture_stylus_pressure", true)
         return GestureSettings(
             stylusPriority = stylusPriority,
             oneFingerDrag = oneFinger,
             twoFingerTap = twoTap,
             threeFingerTap = threeTap,
             sPenButtonMode = sPenButton,
-            quickShapeEnabled = quickShape
+            quickShapeEnabled = quickShape,
+            stylusPressureEnabled = stylusPressure
         )
     }
 
@@ -262,6 +264,7 @@ class ProjectRepository(private val context: Context) {
             .putString("gesture_three_tap", settings.threeFingerTap.name)
             .putString("gesture_spen_button_mode", settings.sPenButtonMode.name)
             .putBoolean("gesture_quick_shape", settings.quickShapeEnabled)
+            .putBoolean("gesture_stylus_pressure", settings.stylusPressureEnabled)
             .apply()
     }
 
