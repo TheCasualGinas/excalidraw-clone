@@ -411,6 +411,13 @@ class SketchViewModel : ViewModel() {
         _uiState.update { it.copy(strokeWidth = width.coerceIn(1.5f, 24f)) }
     }
 
+    fun setStrokeSmoothing(smoothing: Float) {
+        val clamped = smoothing.coerceIn(0f, 1f)
+        val nextGestures = _uiState.value.gestureSettings.copy(strokeSmoothing = clamped)
+        _uiState.update { it.copy(gestureSettings = nextGestures) }
+        onPreferencesChanged?.invoke(_uiState.value.themePreference, nextGestures)
+    }
+
     fun setStrokeStyle(style: StrokeStyle) {
         _uiState.update { it.copy(strokeStyle = style) }
     }

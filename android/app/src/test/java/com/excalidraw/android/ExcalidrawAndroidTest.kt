@@ -580,4 +580,58 @@ class ExcalidrawAndroidTest {
         assertEquals(SketchDocument.DEFAULT_PAGE_WIDTH, doc.pageWidth, 0.1f)
         assertEquals(SketchDocument.DEFAULT_PAGE_WIDTH * (2280f / 1080f), doc.pageHeight, 1.0f)
     }
+
+    @Test
+    fun strokeSmootherReducesJitterAndPreservesSharpCorners() {
+        // 1. At streamline = 0f -> zero spatial lag (filtered x/y equals raw x/y exactly)
+        val zeroFilter = com.excalidraw.android.canvas.OneEuroStreamLineFilter()
+        zeroFilter.reset(10f, 20f, 0.5f, 1000L)
+        val p0 = zeroFilter.filter(42f, 75f, 0.8f, 1016L, streamline = 0f, zoom = 1f)
+        assertEquals(42f, p0.x, 0.001f)
+        assertEquals(75f, p0.y, 0.001f)
+
+        // 2. At high streamline (0.75f) on a jittery horizontal line -> Y jitter variance drops dramatically & catch-up tail reaches final point
+        val filter = com.excalidraw.android.canvas.OneEuroStreamLineFilter()
+        filter.reset(0f, 100f, 0.5f, 1000L)
+        val rawPts = ArrayList<SketchPoint>()
+        val filteredPts = ArrayList<SketchPoint>()
+        rawPts.add(SketchPoint(0f, 100f, 0.5f))
+        filteredPts.add(SketchPoint(0f, 100f, 0.5f))
+        for (i in 1..24) {
+            val jitter = if (i % 2 == 0) 6f else -6f
+            val rx = i * 8f
+            val ry = 100f + jitter
+            rawPts.add(SketchPoint(rx, ry, 0.5f))
+            filteredPts.add(filter.filter(rx, ry, 0.5f, 1000L + i * 16L, streamline = 0.75f, zoom = 1f))
+        }
+        val rawAvgErr = rawPts.map { kotlin.math.abs(it.y - 100f) }.average()
+        val filteredAvgErr = filteredPts.map { kotlin.math.abs(it.y - 100f) }.average()
+        assertTrue("Expected filtered error ($filteredAvgErr) < raw error ($rawAvgErr)", filteredAvgErr < rawAvgErr * 0.65)
+
+        val tail = filter.buildCatchUpTail(zoom = 1f)
+        assertTrue(tail.isNotEmpty())
+        assertEquals(rawPts.last().x, tail.last().x, 0.01f)
+        assertEquals(rawPts.last().y, tail.last().y, 0.01f)
+
+        // 3. Post-stroke smoothing reduces jitter on smooth lines while preserving sharp V corners (like letters M/W/7)
+        val sharpV = listOf(
+            SketchPoint(0f, 0f, 0.5f),
+            SketchPoint(25f, 50f, 0.5f),
+            SketchPoint(50f, 100f, 0.5f), // sharp apex
+            SketchPoint(75f, 50f, 0.5f),
+            SketchPoint(100f, 0f, 0.5f)
+        )
+        val smoothedV = com.excalidraw.android.canvas.StrokeSmoother.postSmoothStroke(sharpV, streamline = 0.6f, zoom = 1f)
+        val apex = smoothedV.maxBy { it.y }
+        assertEquals(50f, apex.x, 1.5f)
+        assertEquals(100f, apex.y, 1.5f)
+
+        // 4. ViewModel updates & clamps strokeSmoothing cleanly
+        val vm = SketchViewModel()
+        assertEquals(0.25f, vm.uiState.value.gestureSettings.strokeSmoothing, 0.001f)
+        vm.setStrokeSmoothing(0.8f)
+        assertEquals(0.8f, vm.uiState.value.gestureSettings.strokeSmoothing, 0.001f)
+        vm.setStrokeSmoothing(5.0f)
+        assertEquals(1.0f, vm.uiState.value.gestureSettings.strokeSmoothing, 0.001f)
+    }
 }

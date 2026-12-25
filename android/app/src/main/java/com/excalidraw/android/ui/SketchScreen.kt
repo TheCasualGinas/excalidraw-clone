@@ -475,6 +475,7 @@ fun SketchScreen(
                         onFillColor = { viewModel.setFillColor(it) },
                         onFillStyle = { viewModel.setFillStyle(it) },
                         onStrokeWidth = { viewModel.setStrokeWidth(it) },
+                        onStrokeSmoothing = { viewModel.setStrokeSmoothing(it) },
                         onStrokeStyle = { viewModel.setStrokeStyle(it) },
                         onToggleRoughness = { viewModel.toggleRoughness() },
                         onSelectCanvasMode = { viewModel.setCanvasMode(it) },
@@ -968,6 +969,7 @@ private fun CompactStylePanel(
     onFillColor: (Int) -> Unit,
     onFillStyle: (FillStyle) -> Unit,
     onStrokeWidth: (Float) -> Unit,
+    onStrokeSmoothing: (Float) -> Unit,
     onStrokeStyle: (StrokeStyle) -> Unit,
     onToggleRoughness: () -> Unit,
     onSelectCanvasMode: (CanvasMode) -> Unit,
@@ -1063,6 +1065,30 @@ private fun CompactStylePanel(
                     modifier = Modifier
                         .weight(1f)
                         .height(28.dp)
+                )
+            }
+
+            // Procreate-style StreamLine (0% = zero lag, 25% = natural writing, 70%+ = silky curves)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Độ mượt", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(56.dp))
+                Slider(
+                    value = uiState.gestureSettings.strokeSmoothing,
+                    onValueChange = onStrokeSmoothing,
+                    valueRange = 0f..1f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "${(uiState.gestureSettings.strokeSmoothing * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.width(36.dp)
                 )
             }
 

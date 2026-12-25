@@ -532,9 +532,9 @@ class SketchRenderer(context: Context? = null) {
             }
             val midX = (prevX + x) * 0.5f
             val midY = (prevY + y) * 0.5f
-            smoothedPressure = smoothedPressure * 0.65f + pressure * 0.35f
+            smoothedPressure = smoothedPressure * 0.68f + pressure * 0.32f
             val rawW = max(1f, baseStrokeWidth * (0.45f + smoothedPressure.coerceIn(0.05f, 1f) * 0.95f))
-            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
+            val quantizedW = kotlin.math.round(rawW * 3f) / 3f
 
             if (activeBucketCount == 0 || quantizedW != currentBucketWidth) {
                 val bucket = obtainBucket(activeBucketCount)
@@ -563,8 +563,12 @@ class SketchRenderer(context: Context? = null) {
         }
     }
 
-    /** Caches pre-built FreeDraw Path buckets keyed by element ID so RenderNode re-records take < 0.2ms. */
-    private val freeDrawPathCache = object : LruCache<String, List<FreeDrawPathBucket>>(512) {}
+    /**
+     * Caches pre-built Filled Ribbon Paths keyed by element ID.
+     * Each committed FreeDraw stroke renders in ONE single GPU drawPath() call with continuous
+     * step-free width transitions and smooth semicircular caps (Procreate / Perfect Freehand style).
+     */
+    private val freeDrawRibbonCache = object : LruCache<String, Path>(512) {}
 
     fun drawLiveStrokeBuilder(
         canvas: Canvas,
@@ -641,9 +645,6 @@ class SketchRenderer(context: Context? = null) {
         val pts = element.points
         if (pts.isEmpty()) return
         val alpha = (effectiveOpacity * 255f).toInt()
-        strokePaint.pathEffect = null
-        strokePaint.color = element.strokeColor
-        strokePaint.alpha = alpha
         fillPaint.color = element.strokeColor
         fillPaint.alpha = alpha
 
@@ -654,61 +655,164 @@ class SketchRenderer(context: Context? = null) {
         }
 
         val cacheKey = "${element.id}:${pts.size}:${element.strokeWidth}"
-        val buckets = freeDrawPathCache.get(cacheKey) ?: buildFreeDrawBuckets(pts, element.strokeWidth).also {
-            freeDrawPathCache.put(cacheKey, it)
+        val ribbon = freeDrawRibbonCache.get(cacheKey) ?: buildRibbonPath(pts, element.strokeWidth).also {
+            freeDrawRibbonCache.put(cacheKey, it)
         }
 
         canvas.save()
         canvas.translate(element.x, element.y)
-        for (i in buckets.indices) {
-            val b = buckets[i]
-            strokePaint.strokeWidth = b.strokeWidth
-            canvas.drawPath(b.path, strokePaint)
-        }
+        canvas.drawPath(ribbon, fillPaint)
         canvas.restore()
     }
 
-    private fun buildFreeDrawBuckets(
+    /**
+     * Constructs a closed, continuous variable-width Filled Ribbon Path (CCW winding) with
+     * midpoint quadratic left/right edges, exact semicircular start/end caps, and rounded CCW
+     * joint circles at sharp corners so strokes have zero thickness stair-stepping or spikes.
+     */
+    private fun buildRibbonPath(
         points: List<SketchPoint>,
         strokeWidth: Float
-    ): List<FreeDrawPathBucket> {
-        val result = ArrayList<FreeDrawPathBucket>(8)
-        var prevX = points[0].x
-        var prevY = points[0].y
-        var prevMidX = prevX
-        var prevMidY = prevY
-        var smoothedP = points[0].pressure
-        var currentBucket: FreeDrawPathBucket? = null
+    ): Path {
+        val path = Path()
+        path.fillType = Path.FillType.WINDING
 
+        // Deduplicate sub-pixel identical consecutive points so tangents stay stable
+        val clean = ArrayList<SketchPoint>(points.size)
+        clean.add(points[0])
         for (i in 1 until points.size) {
-            val pt = points[i]
-            val cx = pt.x
-            val cy = pt.y
-            val mx = (prevX + cx) * 0.5f
-            val my = (prevY + cy) * 0.5f
-            smoothedP = smoothedP * 0.65f + pt.pressure * 0.35f
-            val rawW = max(1f, strokeWidth * pressureScale(smoothedP))
-            val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
-
-            val cur = currentBucket
-            if (cur == null || cur.strokeWidth != quantizedW) {
-                val p = Path()
-                p.moveTo(prevMidX, prevMidY)
-                p.quadTo(prevX, prevY, mx, my)
-                val next = FreeDrawPathBucket(quantizedW, p)
-                result.add(next)
-                currentBucket = next
-            } else {
-                cur.path.quadTo(prevX, prevY, mx, my)
+            val prev = clean.last()
+            val cur = points[i]
+            if (hypot(cur.x - prev.x, cur.y - prev.y) >= 0.15f) {
+                clean.add(cur)
             }
-
-            prevX = cx
-            prevY = cy
-            prevMidX = mx
-            prevMidY = my
         }
-        currentBucket?.path?.lineTo(prevX, prevY)
-        return result
+
+        val n = clean.size
+        if (n == 1) {
+            val r = max(0.5f, strokeWidth * 0.5f * pressureScale(clean[0].pressure))
+            path.addCircle(clean[0].x, clean[0].y, r, Path.Direction.CCW)
+            return path
+        }
+
+        val radii = FloatArray(n)
+        val tx = FloatArray(n)
+        val ty = FloatArray(n)
+        val sharpJoint = BooleanArray(n)
+
+        var smoothedP = clean[0].pressure
+        for (i in 0 until n) {
+            smoothedP = if (i == 0) clean[0].pressure else smoothedP * 0.60f + clean[i].pressure * 0.40f
+            radii[i] = max(0.5f, strokeWidth * 0.5f * pressureScale(smoothedP))
+        }
+
+        for (i in 0 until n) {
+            when (i) {
+                0 -> {
+                    val dx = clean[1].x - clean[0].x
+                    val dy = clean[1].y - clean[0].y
+                    val len = max(1e-4f, hypot(dx, dy))
+                    tx[0] = dx / len
+                    ty[0] = dy / len
+                }
+                n - 1 -> {
+                    val dx = clean[n - 1].x - clean[n - 2].x
+                    val dy = clean[n - 1].y - clean[n - 2].y
+                    val len = max(1e-4f, hypot(dx, dy))
+                    tx[i] = dx / len
+                    ty[i] = dy / len
+                }
+                else -> {
+                    val d1x = clean[i].x - clean[i - 1].x
+                    val d1y = clean[i].y - clean[i - 1].y
+                    val l1 = max(1e-4f, hypot(d1x, d1y))
+                    val u1x = d1x / l1
+                    val u1y = d1y / l1
+
+                    val d2x = clean[i + 1].x - clean[i].x
+                    val d2y = clean[i + 1].y - clean[i].y
+                    val l2 = max(1e-4f, hypot(d2x, d2y))
+                    val u2x = d2x / l2
+                    val u2y = d2y / l2
+
+                    val dot = u1x * u2x + u1y * u2y
+                    if (dot < 0.30f) sharpJoint[i] = true
+
+                    val sx = u1x + u2x
+                    val sy = u1y + u2y
+                    val sl = hypot(sx, sy)
+                    if (sl > 0.18f) {
+                        tx[i] = sx / sl
+                        ty[i] = sy / sl
+                    } else {
+                        tx[i] = u2x
+                        ty[i] = u2y
+                    }
+                }
+            }
+        }
+
+        val lx = FloatArray(n)
+        val ly = FloatArray(n)
+        val rx = FloatArray(n)
+        val ry = FloatArray(n)
+        for (i in 0 until n) {
+            val nx = -ty[i] * radii[i]
+            val ny = tx[i] * radii[i]
+            lx[i] = clean[i].x + nx
+            ly[i] = clean[i].y + ny
+            rx[i] = clean[i].x - nx
+            ry[i] = clean[i].y - ny
+        }
+
+        // 1. Forward along left outline (midpoint quadratic curves)
+        path.moveTo(lx[0], ly[0])
+        if (n == 2) {
+            path.lineTo(lx[1], ly[1])
+        } else {
+            path.lineTo((lx[0] + lx[1]) * 0.5f, (ly[0] + ly[1]) * 0.5f)
+            for (i in 1 until n - 1) {
+                val mx = (lx[i] + lx[i + 1]) * 0.5f
+                val my = (ly[i] + ly[i + 1]) * 0.5f
+                path.quadTo(lx[i], ly[i], mx, my)
+            }
+            path.lineTo(lx[n - 1], ly[n - 1])
+        }
+
+        // 2. End semicircular cap (CCW sweep -180 deg from Left around tip to Right)
+        val rEnd = radii[n - 1]
+        val endDeg = Math.toDegrees(atan2(ty[n - 1].toDouble(), tx[n - 1].toDouble())).toFloat()
+        reusableRect.set(clean[n - 1].x - rEnd, clean[n - 1].y - rEnd, clean[n - 1].x + rEnd, clean[n - 1].y + rEnd)
+        path.arcTo(reusableRect, endDeg + 90f, -180f, false)
+
+        // 3. Backward along right outline (midpoint quadratic curves)
+        if (n == 2) {
+            path.lineTo(rx[0], ry[0])
+        } else {
+            path.lineTo((rx[n - 1] + rx[n - 2]) * 0.5f, (ry[n - 1] + ry[n - 2]) * 0.5f)
+            for (i in (n - 2) downTo 1) {
+                val mx = (rx[i] + rx[i - 1]) * 0.5f
+                val my = (ry[i] + ry[i - 1]) * 0.5f
+                path.quadTo(rx[i], ry[i], mx, my)
+            }
+            path.lineTo(rx[0], ry[0])
+        }
+
+        // 4. Start semicircular cap (CCW sweep -180 deg from Right around back tip to Left)
+        val rStart = radii[0]
+        val startDeg = Math.toDegrees(atan2(ty[0].toDouble(), tx[0].toDouble())).toFloat()
+        reusableRect.set(clean[0].x - rStart, clean[0].y - rStart, clean[0].x + rStart, clean[0].y + rStart)
+        path.arcTo(reusableRect, startDeg - 90f, -180f, false)
+        path.close()
+
+        // 5. Rounded CCW joint circles at sharp bends prevent outer spikes or pinches
+        for (i in 1 until n - 1) {
+            if (sharpJoint[i]) {
+                path.addCircle(clean[i].x, clean[i].y, radii[i], Path.Direction.CCW)
+            }
+        }
+
+        return path
     }
 
     /**

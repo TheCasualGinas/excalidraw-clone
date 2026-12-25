@@ -70,12 +70,11 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Gỡ bỏ hoàn toàn nhận diện chữ viết tay (ML Kit) & Gạch xóa nhanh**:
-            - Xóa toàn bộ thư viện ML Kit Digital Ink và logic nhận diện chữ / gạch xóa — file APK nhẹ đi hơn 3 lần (~3–4 MB) và giải phóng hoàn toàn RAM/CPU nền.
-          - **Đại tu toàn bộ engine vẽ cho độ mượt tối đa trên S Pen**:
-            - Thay 4 lớp Bitmap CPU toàn màn hình (~40–70 MB RAM & nghẽn upload texture sang GPU sau mỗi nét) bằng **GPU `RenderNode` phần cứng** trực tiếp trong VRAM (và bỏ qua hoàn toàn các layer trống để giảm overdraw xuống 0%).
-            - Xây đường nét trực tiếp theo kiểu **O(1) cộng dồn (`LiveStrokePathBuilder`)** + cache `Path` cho các nét đã vẽ → không bao giờ duyệt lại toàn bộ điểm nét cũ khi di chuyển bút.
-            - Đồng bộ nhịp khung hình vẽ theo Vsync của màn hình (bỏ `requestUnbufferedDispatch` gây giật nhịp trên Note 10 60Hz), giữ nét tạm thời khi nhấc bút để không chớp hình, và cô lập Compose recomposition để việc vẽ nét không làm render lại thanh công cụ hay Activity.
+          - **Đường nét mượt như Procreate (Smooth Ink Engine — không tụt FPS)**:
+            - **Vẽ nét dạng dải liền (Filled Ribbon Outline)** kiểu Procreate / Perfect Freehand: thân nét chuyển độ dày theo lực nhấn S Pen hoàn toàn liên tục, bo tròn 2 đầu & góc cua mượt, chỉ tốn **1 lệnh vẽ GPU duy nhất** cho mỗi nét (nhẹ và mượt hơn cả v0.7.1).
+            - **Bộ lọc chống rung thích ứng theo tốc độ (One-Euro + StreamLine)**: khi kéo chậm dễ rung tay thì lọc đằm nét, khi viết chữ nhanh tự động bám sát ngòi bút để tránh trễ đuôi, cộng thêm tự vuốt bắt kịp điểm nhấc bút để không bị cụt nét.
+            - **Làm mượt hậu kỳ bảo toàn góc nhọn (Zero-delay)**: vừa nhấc bút lên các đoạn rung vi mô tự vuốt tròn êm ái nhưng vẫn giữ nguyên các góc nhọn khi viết chữ (\`M\`, \`W\`, \`7\`, dấu tiếng Việt).
+            - **Thanh trượt \`Độ mượt (0% – 100%)\`** ngay trong bảng chỉnh nét bút (mặc định \`25%\` cho viết chữ tự nhiên; kéo về \`0%\` nếu muốn trễ = 0 tuyệt đối, kéo lên \`60%–85%\` khi đi nét vẽ cong siêu mượt).
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).
