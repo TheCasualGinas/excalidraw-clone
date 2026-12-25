@@ -244,9 +244,8 @@ class ProjectRepository(private val context: Context) {
             )
         }.getOrDefault(com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER)
         val quickShape = prefs.getBoolean("gesture_quick_shape", true)
-        val handwriting = prefs.getBoolean("gesture_handwriting_to_text", true)
+        val scratchToErase = prefs.getBoolean("gesture_scratch_to_erase", true)
         val autoHandwriting = prefs.getBoolean("gesture_auto_handwriting", false)
-        val autoScreenshot = prefs.getBoolean("gesture_auto_import_screenshot", true)
         return GestureSettings(
             stylusPriority = stylusPriority,
             oneFingerDrag = oneFinger,
@@ -254,9 +253,8 @@ class ProjectRepository(private val context: Context) {
             threeFingerTap = threeTap,
             sPenButtonMode = sPenButton,
             quickShapeEnabled = quickShape,
-            handwritingToTextEnabled = handwriting,
-            autoConvertHandwriting = autoHandwriting,
-            autoImportScreenshotOnSPen = autoScreenshot
+            scratchToEraseEnabled = scratchToErase,
+            autoConvertHandwriting = autoHandwriting
         )
     }
 
@@ -268,9 +266,8 @@ class ProjectRepository(private val context: Context) {
             .putString("gesture_three_tap", settings.threeFingerTap.name)
             .putString("gesture_spen_button_mode", settings.sPenButtonMode.name)
             .putBoolean("gesture_quick_shape", settings.quickShapeEnabled)
-            .putBoolean("gesture_handwriting_to_text", settings.handwritingToTextEnabled)
+            .putBoolean("gesture_scratch_to_erase", settings.scratchToEraseEnabled)
             .putBoolean("gesture_auto_handwriting", settings.autoConvertHandwriting)
-            .putBoolean("gesture_auto_import_screenshot", settings.autoImportScreenshotOnSPen)
             .apply()
     }
 

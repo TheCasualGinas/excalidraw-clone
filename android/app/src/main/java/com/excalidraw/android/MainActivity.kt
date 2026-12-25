@@ -70,18 +70,9 @@ class MainActivity : ComponentActivity() {
     /** Single-thread dispatcher so project saves / archive / restore run strictly in order. */
     private val repoDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
-    private val hasImagePermissionState = mutableStateOf(false)
-
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
-
-    private val imagePermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasImagePermissionState.value = granted ||
-            com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)
-    }
 
     private val roleNotesLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -208,11 +199,14 @@ class MainActivity : ComponentActivity() {
         viewModel.onDocumentAutoSaveRequested = { doc ->
             autoSaveJob?.cancel()
             autoSaveJob = lifecycleScope.launch(repoDispatcher) {
-                delay(400L)
+                // Generous 2s debounce & skip projectsList UI update while actively drawing in EDITOR
+                delay(2000L)
                 repository.saveProject(doc)
-                val updatedList = repository.listProjects()
-                withContext(Dispatchers.Main) {
-                    viewModel.setProjectsList(updatedList)
+                if (viewModel.uiState.value.screenRoute != ScreenRoute.EDITOR) {
+                    val updatedList = repository.listProjects()
+                    withContext(Dispatchers.Main) {
+                        viewModel.setProjectsList(updatedList)
+                    }
                 }
             }
         }
@@ -242,8 +236,8 @@ class MainActivity : ComponentActivity() {
         viewModel.onHandwritingAutoConvertRequested = { strokeIds ->
             autoHandwritingJob?.cancel()
             autoHandwritingJob = lifecycleScope.launch {
-                delay(1250L)
-                convertPendingHandwriting(strokeIds, silent = true)
+                delay(1050L)
+                convertPendingHandwritingSilently(strokeIds)
             }
         }
 
@@ -302,12 +296,7 @@ class MainActivity : ComponentActivity() {
                     onDownloadUpdate = { info -> downloadAndInstallUpdate(info) },
                     onInstallUpdate = { apkPath -> triggerInstallApk(apkPath) },
                     onClearActiveLayer = { viewModel.clearActiveLayer() },
-                    onResetZoom = { viewModel.resetViewport() },
-                    onConvertHandwriting = {
-                        autoHandwritingJob?.cancel()
-                        val ids = viewModel.uiState.value.pendingHandwritingStrokeIds
-                        convertPendingHandwriting(ids, silent = false)
-                    }
+                    onResetZoom = { viewModel.resetViewport() }
                 )
             }
 
@@ -348,16 +337,10 @@ class MainActivity : ComponentActivity() {
                         gestureSettings = uiState.gestureSettings,
                         shizukuStatus = shizukuStatus,
                         handwritingModelState = handwritingModelState,
-                        hasImagePermission = hasImagePermissionState.value,
                         onDismiss = { showSettingsSheet = false },
                         onSelectTheme = { viewModel.setThemePreference(it) },
                         onUpdateGestures = { viewModel.updateGestureSettings(it) },
                         onDownloadHandwritingModel = { downloadHandwritingModel() },
-                        onRequestImagePermission = {
-                            imagePermLauncher.launch(
-                                com.excalidraw.android.io.ScreenshotAutoImporter.requiredImagePermission()
-                            )
-                        },
                         onToggleShizukuAutoLaunch = { enable ->
                             if (enable && Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -395,37 +378,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun convertPendingHandwriting(strokeIds: List<String>, silent: Boolean) {
+    private fun convertPendingHandwritingSilently(strokeIds: List<String>) {
         if (strokeIds.isEmpty()) return
         val idSet = strokeIds.toSet()
-        val strokes = viewModel.uiState.value.document.activeLayer.elements
+        val docSnapshot = viewModel.uiState.value.document
+        val strokes = docSnapshot.activeLayer.elements
             .filterIsInstance<SketchElement.FreeDraw>()
             .filter { it.id in idSet }
         if (strokes.isEmpty()) {
-            viewModel.clearPendingHandwriting()
+            viewModel.removePendingHandwritingIds(idSet)
             return
         }
 
-        viewModel.setRecognizingHandwriting(true)
         lifecycleScope.launch(Dispatchers.IO) {
             val result = HandwritingRecognizerManager.recognizeStrokes(strokes)
             withContext(Dispatchers.Main) {
-                viewModel.setRecognizingHandwriting(false)
                 result.onSuccess { recognizedText ->
-                    val textEl = HandwritingTextConverter.buildTextElement(
-                        strokes = strokes,
-                        recognizedText = recognizedText
+                    val latestDoc = viewModel.uiState.value.document
+                    val latestElements = latestDoc.activeLayer.elements
+                    val stillPresentStrokes = latestElements
+                        .filterIsInstance<SketchElement.FreeDraw>()
+                        .filter { it.id in idSet }
+                    if (stillPresentStrokes.isEmpty()) {
+                        viewModel.removePendingHandwritingIds(idSet)
+                        return@onSuccess
+                    }
+                    val existingTexts = latestElements.filterIsInstance<SketchElement.Text>()
+                    val placement = HandwritingTextConverter.buildAlignedTextPlacement(
+                        strokes = stillPresentStrokes,
+                        recognizedText = recognizedText,
+                        existingTexts = existingTexts,
+                        canvasMode = latestDoc.canvasMode,
+                        canvasPattern = latestDoc.effectivePattern
                     ) { t, size ->
                         exportRenderer.measureTextBounds(t, size, TextFontStyle.SCRIPT)
                     }
-                    if (textEl != null) {
-                        viewModel.replaceElementsWithText(idSet, textEl)
-                    } else if (!silent) {
-                        viewModel.showMessage("Không nhận diện được chữ từ các nét vừa viết")
-                    }
-                }.onFailure { err ->
-                    if (!silent) {
-                        viewModel.showMessage(err.localizedMessage ?: "Không thể nhận diện chữ viết tay")
+                    if (placement != null) {
+                        val replaceIds = if (placement.mergedExistingTextId != null) {
+                            idSet + placement.mergedExistingTextId
+                        } else {
+                            idSet
+                        }
+                        viewModel.replaceElementsWithText(replaceIds, placement.textElement)
                     }
                 }
             }
@@ -441,12 +435,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuSPenManager.refresh()
-        hasImagePermissionState.value =
-            com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)
-        // Catch S Pen detach even if Android brought an existing task to front without calling onNewIntent
-        if (ShizukuSPenManager.consumeRecentDetach()) {
-            triggerQuickSketchOrScreenshot(viewModel.uiState.value.projects)
-        }
     }
 
     override fun onPause() {
@@ -487,56 +475,6 @@ class MainActivity : ComponentActivity() {
         val isQuickSketchLaunch = intent.action == Intent.ACTION_CREATE_NOTE ||
             intent.getBooleanExtra("spen_auto_launch", false)
         if (isQuickSketchLaunch) {
-            // Consume in-memory detach flag so onResume doesn't double-trigger
-            ShizukuSPenManager.consumeRecentDetach()
-            triggerQuickSketchOrScreenshot(existingProjects)
-        }
-    }
-
-    private fun triggerQuickSketchOrScreenshot(existingProjects: List<com.excalidraw.android.model.ProjectSummary>) {
-        val autoImportEnabled = viewModel.uiState.value.gestureSettings.autoImportScreenshotOnSPen
-        val canReadViaMediaOrShizuku =
-            com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext) ||
-                ShizukuSPenManager.status.value.isListening ||
-                ShizukuSPenManager.status.value.permissionGranted
-
-        if (autoImportEnabled && canReadViaMediaOrShizuku) {
-            val darkTheme = viewModel.uiState.value.effectiveDarkTheme
-            val alreadyInEditor = viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR
-            val currentDoc = if (alreadyInEditor) viewModel.uiState.value.document else null
-            lifecycleScope.launch(Dispatchers.IO) {
-                // Retry briefly (0ms, 400ms, 900ms) in case Android 16 SystemUI is still finalizing IS_PENDING screenshot file
-                val retryDelays = longArrayOf(0L, 400L, 500L)
-                var screenWriteDoc: SketchDocument? = null
-                for (waitMs in retryDelays) {
-                    if (waitMs > 0L) delay(waitMs)
-                    screenWriteDoc = com.excalidraw.android.io.ScreenshotAutoImporter
-                        .findAndBuildRecentScreenshotProject(
-                            context = applicationContext,
-                            isDarkTheme = darkTheme,
-                            windowMs = com.excalidraw.android.io.ScreenshotProjectBuilder.DEFAULT_WINDOW_MS
-                        )
-                    if (screenWriteDoc != null) break
-                }
-
-                if (screenWriteDoc != null) {
-                    withContext(repoDispatcher) {
-                        if (currentDoc != null) repository.saveProject(currentDoc)
-                        repository.saveProject(screenWriteDoc)
-                    }
-                    val updatedList = withContext(repoDispatcher) { repository.listProjects() }
-                    withContext(Dispatchers.Main) {
-                        viewModel.setProjectsList(updatedList)
-                        viewModel.openDocumentInEditor(screenWriteDoc)
-                        viewModel.selectTool(com.excalidraw.android.model.ToolType.PEN)
-                    }
-                    return@launch
-                }
-                withContext(Dispatchers.Main) {
-                    openFallbackQuickSketch(existingProjects)
-                }
-            }
-        } else {
             openFallbackQuickSketch(existingProjects)
         }
     }

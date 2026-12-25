@@ -39,12 +39,10 @@ fun SettingsBottomSheet(
     gestureSettings: GestureSettings,
     shizukuStatus: ShizukuSPenStatus,
     handwritingModelState: HandwritingModelState = HandwritingModelState.NotDownloaded,
-    hasImagePermission: Boolean = false,
     onDismiss: () -> Unit,
     onSelectTheme: (ThemePreference) -> Unit,
     onUpdateGestures: (GestureSettings) -> Unit,
     onDownloadHandwritingModel: () -> Unit = {},
-    onRequestImagePermission: () -> Unit = {},
     onToggleShizukuAutoLaunch: (Boolean) -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onToggleShizukuWake: (Boolean) -> Unit,
@@ -92,8 +90,8 @@ fun SettingsBottomSheet(
 
             HorizontalDivider()
 
-            // 2. Smart Drawing: Procreate QuickShape & Vietnamese/English Handwriting -> Script Text
-            Text("Tự sửa hình & Chữ viết tay (Offline)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            // 2. Smart Drawing: Procreate QuickShape, Scratch-to-Erase & Vietnamese/English Handwriting -> Script Text
+            Text("Vẽ thông minh & Chữ viết tay (Offline)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
 
             SettingSwitchRow(
                 title = "Tự sửa hình kiểu Procreate (QuickShape)",
@@ -103,20 +101,20 @@ fun SettingsBottomSheet(
             )
 
             SettingSwitchRow(
-                title = "Chuyển chữ viết tay Việt + Anh → Text Script",
-                subtitle = "Hiện nút 'Aa → Chữ' ngay phía trên thanh công cụ để đổi nét viết tay thành 1 dòng chữ font viết tay",
-                checked = gestureSettings.handwritingToTextEnabled,
-                onCheckedChange = { onUpdateGestures(gestureSettings.copy(handwritingToTextEnabled = it)) }
+                title = "Gạch xóa nhanh (Scratch-to-Erase)",
+                subtitle = "Gạch nguệch ngoạc qua lại đè lên chữ hoặc nét vẽ bằng bút để xóa sạch vùng đó ngay lập tức",
+                checked = gestureSettings.scratchToEraseEnabled,
+                onCheckedChange = { onUpdateGestures(gestureSettings.copy(scratchToEraseEnabled = it)) }
             )
 
-            if (gestureSettings.handwritingToTextEnabled) {
-                SettingSwitchRow(
-                    title = "Tự động đổi chữ sau khi ngừng viết (~1.2s)",
-                    subtitle = "Tự chuyển dòng chữ vừa viết mà không cần bấm nút (bấm Undo để quay lại nét viết tay)",
-                    checked = gestureSettings.autoConvertHandwriting,
-                    onCheckedChange = { onUpdateGestures(gestureSettings.copy(autoConvertHandwriting = it)) }
-                )
+            SettingSwitchRow(
+                title = "Tự chuyển chữ viết tay Việt + Anh → Text Script",
+                subtitle = "Tự nhận diện & căn thẳng hàng sau khi ngừng viết ~1s (chạy ngầm không hiện popup, Undo để hoàn tác)",
+                checked = gestureSettings.autoConvertHandwriting,
+                onCheckedChange = { onUpdateGestures(gestureSettings.copy(autoConvertHandwriting = it)) }
+            )
 
+            if (gestureSettings.autoConvertHandwriting) {
                 val modelLabel = when (handwritingModelState) {
                     HandwritingModelState.Ready -> "Gói nhận diện Việt + Anh (Offline): Đã sẵn sàng ✓"
                     HandwritingModelState.Downloading -> "Đang tải gói nhận diện Việt + Anh (~20 MB)..."
@@ -238,31 +236,6 @@ fun SettingsBottomSheet(
                     checked = shizukuStatus.invertPolarity,
                     onCheckedChange = onToggleShizukuInvert
                 )
-            }
-
-            SettingSwitchRow(
-                title = "Chụp màn hình → Rút bút tự dán (<30s)",
-                subtitle = if (hasImagePermission || shizukuStatus.isListening) {
-                    "Sẵn sàng ✓ — chụp màn hình rồi rút S Pen trong 30s sẽ tự mở Infinite Mode và dán ảnh làm lớp nền"
-                } else {
-                    "Bật Shizuku hoặc cấp quyền đọc Ảnh để tự dán ảnh chụp màn hình vào Infinite Mode"
-                },
-                checked = gestureSettings.autoImportScreenshotOnSPen,
-                onCheckedChange = { enable ->
-                    onUpdateGestures(gestureSettings.copy(autoImportScreenshotOnSPen = enable))
-                    if (enable && !hasImagePermission && !shizukuStatus.isListening) {
-                        onRequestImagePermission()
-                    }
-                }
-            )
-
-            if (gestureSettings.autoImportScreenshotOnSPen && !hasImagePermission) {
-                FilledTonalButton(
-                    onClick = onRequestImagePermission,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Cấp quyền đọc Ảnh chụp màn hình")
-                }
             }
 
             OutlinedButton(

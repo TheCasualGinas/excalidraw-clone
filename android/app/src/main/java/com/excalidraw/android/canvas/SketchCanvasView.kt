@@ -61,6 +61,7 @@ class SketchCanvasView(
 
     var onElementCommitted: ((SketchElement) -> Unit)? = null
     var onElementsErased: ((Set<String>) -> Unit)? = null
+    var onScratchErased: ((ScratchEraseOutcome) -> Unit)? = null
     var onElementMoved: ((String, Float, Float) -> Unit)? = null
     var onElementResized: ((String, Float, Float) -> Unit)? = null
     var onElementSelected: ((String?) -> Unit)? = null
@@ -246,6 +247,14 @@ class SketchCanvasView(
             document.sortedLayers.firstOrNull()?.elements?.firstOrNull() is SketchElement.Image
         val docChanged = this.document != document
         val vpChanged = this.viewport != viewport && interaction != Interaction.PAN_ZOOM
+        val visualPropsChanged = this.activeTool != tool ||
+            this.strokeColor != strokeColor ||
+            this.fillColor != fillColor ||
+            this.fillStyle != fillStyle ||
+            this.strokeWidth != strokeWidth ||
+            this.strokeStyle != strokeStyle ||
+            this.roughness != roughness ||
+            this.selectedElementId != selectedElementId
         this.document = document
         this.activeTool = tool
         this.gestureSettings = gestureSettings
@@ -263,7 +272,8 @@ class SketchCanvasView(
         } else if (vpChanged) {
             this.viewport = viewport
         }
-        if (docChanged || vpChanged || switchedToPage || openedInfiniteImageDoc) {
+        val needsSync = docChanged || vpChanged || switchedToPage || openedInfiniteImageDoc
+        if (needsSync) {
             cacheManager.syncCaches(
                 document = this.document,
                 viewport = this.viewport,
@@ -271,7 +281,9 @@ class SketchCanvasView(
                 deferForViewportGesture = interaction == Interaction.PAN_ZOOM
             )
         }
-        invalidate()
+        if (needsSync || visualPropsChanged) {
+            invalidate()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -778,16 +790,34 @@ class SketchCanvasView(
                     Interaction.DRAW_PEN -> {
                         clearQuickShape()
                         if (liveFreeDrawPoints.isNotEmpty() && action == MotionEvent.ACTION_UP) {
-                            val el = SketchElement.FreeDraw.fromWorldPoints(
-                                worldPoints = liveFreeDrawPoints.toList(),
-                                strokeColor = strokeColor,
-                                strokeWidth = strokeWidth,
-                                opacity = 1f,
-                                simulatePressure = !isStylus
-                            )
+                            val strokePts = liveFreeDrawPoints.toList()
                             liveFreeDrawPoints.clear()
                             interaction = Interaction.NONE
-                            onElementCommitted?.invoke(el)
+
+                            val scratchOutcome = if (gestureSettings.scratchToEraseEnabled) {
+                                ScratchEraseDetector.detect(
+                                    worldPoints = strokePts,
+                                    elements = document.activeLayer.elements
+                                ) { text, size, style ->
+                                    renderer.measureTextBounds(text, size, style)
+                                }
+                            } else {
+                                ScratchEraseOutcome()
+                            }
+
+                            if (scratchOutcome.hasChanges) {
+                                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                onScratchErased?.invoke(scratchOutcome)
+                            } else {
+                                val el = SketchElement.FreeDraw.fromWorldPoints(
+                                    worldPoints = strokePts,
+                                    strokeColor = strokeColor,
+                                    strokeWidth = strokeWidth,
+                                    opacity = 1f,
+                                    simulatePressure = !isStylus
+                                )
+                                onElementCommitted?.invoke(el)
+                            }
                         } else {
                             liveFreeDrawPoints.clear()
                             interaction = Interaction.NONE
@@ -1057,14 +1087,16 @@ class SketchCanvasView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderer.drawViewportBackground(canvas, document, viewport, width, height)
-
         cacheManager.ensureSize(width, height)
-        if (interaction != Interaction.PAN_ZOOM) {
+        if (interaction != Interaction.PAN_ZOOM &&
+            interaction != Interaction.DRAW_PEN &&
+            interaction != Interaction.QUICK_SHAPE_EDIT
+        ) {
             cacheManager.syncCaches(document, viewport, pendingEraseIds, deferForViewportGesture = false)
         }
 
         val activeLayer = document.activeLayer
+        cacheManager.drawBackground(canvas, document, viewport)
         cacheManager.drawBelowActive(canvas, viewport)
         cacheManager.drawActiveStatic(canvas, activeLayer, viewport)
 

@@ -7,5 +7,4 @@ interface IAppSPenShellService {
     String startWatching(IAppSPenCallback callback) = 1;
     void stopWatching() = 2;
     boolean launchExcalidraw(String componentName, boolean wakeScreen) = 3;
-    String copyRecentScreenshotTo(String destPath, long maxAgeSeconds) = 4;
 }

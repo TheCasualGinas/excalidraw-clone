@@ -497,6 +497,8 @@ class ExcalidrawAndroidTest {
         )
 
         val vm = SketchViewModel()
+        vm.updateGestureSettings(vm.uiState.value.gestureSettings.copy(autoConvertHandwriting = true))
+
         val s1 = SketchElement.FreeDraw.fromWorldPoints(
             listOf(SketchPoint(20f, 100f), SketchPoint(60f, 140f)),
             strokeColor = 0xFF1E1E1E.toInt(),
@@ -518,7 +520,7 @@ class ExcalidrawAndroidTest {
 
         vm.addElementToActiveLayer(s1)
         vm.addElementToActiveLayer(s2)
-        assertEquals(listOf(s1.id, s2.id), vm.uiState.value.pendingHandwritingStrokeIds)
+        assertEquals(listOf(s1.id, s2.id), vm.getPendingHandwritingStrokeIds())
 
         val textEl = com.excalidraw.android.io.HandwritingTextConverter.buildTextElement(
             strokes = listOf(s1, s2),
@@ -530,12 +532,166 @@ class ExcalidrawAndroidTest {
         vm.replaceElementsWithText(setOf(s1.id, s2.id), textEl)
         assertEquals(1, vm.uiState.value.document.activeLayer.elements.size)
         assertTrue(vm.uiState.value.document.activeLayer.elements.first() is SketchElement.Text)
-        assertTrue(vm.uiState.value.pendingHandwritingStrokeIds.isEmpty())
+        assertTrue(vm.getPendingHandwritingStrokeIds().isEmpty())
 
         // Single Undo must restore both original handwritten strokes
         vm.undo()
         assertEquals(2, vm.uiState.value.document.activeLayer.elements.size)
         assertTrue(vm.uiState.value.document.activeLayer.elements.all { it is SketchElement.FreeDraw })
+    }
+
+    @Test
+    fun handwritingTextAlignmentMergesSameRowAndAlignsNewLines() {
+        val measure: (String, Float) -> Pair<Float, Float> = { t, size -> (t.length * size * 0.55f) to (size * 1.25f) }
+        val existing = SketchElement.Text(
+            id = "t-row-1",
+            x = 80f,
+            y = 120f,
+            width = 70f,
+            height = 35f,
+            text = "Họp",
+            fontSize = 28f,
+            strokeColor = 0xFF1E1E1E.toInt()
+        )
+
+        // 1. Word written closely to the right on same row (slightly higher & taller handwriting) -> merged straight!
+        val nextWordStroke = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(175f, 110f), SketchPoint(240f, 158f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val mergedPlacement = com.excalidraw.android.io.HandwritingTextConverter.buildAlignedTextPlacement(
+            strokes = listOf(nextWordStroke),
+            recognizedText = "team",
+            existingTexts = listOf(existing),
+            measureBounds = measure
+        )!!
+        assertEquals("t-row-1", mergedPlacement.mergedExistingTextId)
+        assertEquals("Họp team", mergedPlacement.textElement.text)
+        assertEquals(existing.y, mergedPlacement.textElement.y, 0.01f)
+        assertEquals(existing.fontSize, mergedPlacement.textElement.fontSize, 0.01f)
+
+        // 2. Word written further right on same row -> separate Text, but snapped to exact same y & fontSize
+        val farRightStroke = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(450f, 112f), SketchPoint(530f, 155f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val sameRowPlacement = com.excalidraw.android.io.HandwritingTextConverter.buildAlignedTextPlacement(
+            strokes = listOf(farRightStroke),
+            recognizedText = "10:00",
+            existingTexts = listOf(existing),
+            measureBounds = measure
+        )!!
+        assertEquals(null, sameRowPlacement.mergedExistingTextId)
+        assertEquals(existing.y, sameRowPlacement.textElement.y, 0.01f)
+        assertEquals(existing.fontSize, sameRowPlacement.textElement.fontSize, 0.01f)
+
+        // 3. New line written slightly indented below -> snaps left margin x & fontSize to line above
+        val lineBelowStroke = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(108f, 180f), SketchPoint(220f, 226f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val belowPlacement = com.excalidraw.android.io.HandwritingTextConverter.buildAlignedTextPlacement(
+            strokes = listOf(lineBelowStroke),
+            recognizedText = "Review API",
+            existingTexts = listOf(existing),
+            measureBounds = measure
+        )!!
+        assertEquals(null, belowPlacement.mergedExistingTextId)
+        assertEquals(existing.x, belowPlacement.textElement.x, 0.01f)
+        assertEquals(existing.fontSize, belowPlacement.textElement.fontSize, 0.01f)
+    }
+
+    @Test
+    fun scratchEraseDetectorErasesCoveredElementsAndPartialWordsWithoutFalsePositives() {
+        val measure: (String, Float, com.excalidraw.android.model.TextFontStyle) -> Pair<Float, Float> = { t, size, _ ->
+            (t.length * size * 0.55f) to (size * 1.25f)
+        }
+        val sentenceText = "Họp team review API"
+        val (sw, sh) = measure(sentenceText, 28f, com.excalidraw.android.model.TextFontStyle.SCRIPT)
+        val textEl = SketchElement.Text(
+            id = "txt-1",
+            x = 100f,
+            y = 100f,
+            width = sw,
+            height = sh,
+            text = sentenceText,
+            fontSize = 28f,
+            strokeColor = 0xFF1E1E1E.toInt()
+        )
+        val strokeEl = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(100f, 300f), SketchPoint(180f, 300f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val bgImage = SketchElement.Image(
+            id = "bg-img",
+            x = 0f,
+            y = 0f,
+            width = 800f,
+            height = 1200f,
+            imageDataBase64 = "abc"
+        )
+
+        // Build a zig-zag scratch covering ONLY the word "review" (starts after "Họp team " = 9 chars * 15.4 = ~138px -> x=238..330)
+        val wordScratch = listOf(
+            SketchPoint(235f, 102f), SketchPoint(325f, 106f),
+            SketchPoint(235f, 114f), SketchPoint(325f, 118f),
+            SketchPoint(235f, 126f), SketchPoint(325f, 130f),
+            SketchPoint(235f, 134f), SketchPoint(325f, 136f)
+        )
+        val partialOutcome = com.excalidraw.android.canvas.ScratchEraseDetector.detect(
+            worldPoints = wordScratch,
+            elements = listOf(bgImage, textEl, strokeEl),
+            measureText = measure
+        )
+        assertTrue(partialOutcome.hasChanges)
+        // Large background image must NOT be erased by a small note scratch on top!
+        assertFalse("bg-img" in partialOutcome.eraseIds)
+        assertEquals(1, partialOutcome.updatedTexts.size)
+        assertEquals("Họp team API", partialOutcome.updatedTexts.first().text)
+
+        // Apply via ViewModel and verify Undo restores full sentence
+        val vm = SketchViewModel()
+        vm.addElementToActiveLayer(textEl)
+        vm.applyScratchErase(partialOutcome.eraseIds, partialOutcome.updatedTexts)
+        assertEquals("Họp team API", (vm.uiState.value.document.activeLayer.elements.first() as SketchElement.Text).text)
+        vm.undo()
+        assertEquals(sentenceText, (vm.uiState.value.document.activeLayer.elements.first() as SketchElement.Text).text)
+
+        // Zig-zag scratch over FreeDraw stroke erases it completely
+        val strokeScratch = listOf(
+            SketchPoint(105f, 285f), SketchPoint(175f, 290f),
+            SketchPoint(105f, 298f), SketchPoint(175f, 304f),
+            SketchPoint(105f, 310f), SketchPoint(175f, 315f),
+            SketchPoint(105f, 320f), SketchPoint(175f, 322f)
+        )
+        val strokeOutcome = com.excalidraw.android.canvas.ScratchEraseDetector.detect(
+            worldPoints = strokeScratch,
+            elements = listOf(strokeEl),
+            measureText = measure
+        )
+        assertTrue(strokeEl.id in strokeOutcome.eraseIds)
+
+        // Normal straight underline across text must NOT trigger scratch-to-erase
+        val underline = (0..12).map { i -> SketchPoint(100f + i * 20f, 132f) }
+        val underlineOutcome = com.excalidraw.android.canvas.ScratchEraseDetector.detect(
+            worldPoints = underline,
+            elements = listOf(textEl),
+            measureText = measure
+        )
+        assertFalse(underlineOutcome.hasChanges)
+
+        // Scribble on empty space (not covering any element) must NOT trigger erase
+        val emptyScratch = wordScratch.map { SketchPoint(it.x, it.y + 500f) }
+        val emptyOutcome = com.excalidraw.android.canvas.ScratchEraseDetector.detect(
+            worldPoints = emptyScratch,
+            elements = listOf(textEl, strokeEl),
+            measureText = measure
+        )
+        assertFalse(emptyOutcome.hasChanges)
     }
 
     @Test
@@ -609,55 +765,7 @@ class ExcalidrawAndroidTest {
     }
 
     @Test
-    fun screenshotAutoImportWindowAndTwoLayerDocumentWorks() {
-        val now = 1_700_000_050_000L
-
-        // Fresh screenshot (12s old) -> matches
-        assertTrue(
-            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
-                relativePath = "Pictures/Screenshots/",
-                displayName = "Screenshot_20261225_143000.png",
-                capturedAtMs = now - 12_000L,
-                nowMs = now,
-                mediaId = 42L,
-                lastImportedId = 41L
-            )
-        )
-        // Same screenshot already imported -> ignored (no duplicate project)
-        assertFalse(
-            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
-                relativePath = "Pictures/Screenshots/",
-                displayName = "Screenshot_20261225_143000.png",
-                capturedAtMs = now - 12_000L,
-                nowMs = now,
-                mediaId = 42L,
-                lastImportedId = 42L
-            )
-        )
-        // Old screenshot (45s > 30s) -> ignored
-        assertFalse(
-            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
-                relativePath = "Pictures/Screenshots/",
-                displayName = "Screenshot_20261225_142900.png",
-                capturedAtMs = now - 45_000L,
-                nowMs = now,
-                mediaId = 43L,
-                lastImportedId = 41L
-            )
-        )
-        // Regular camera photo (not Screenshots folder) -> ignored
-        assertFalse(
-            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
-                relativePath = "DCIM/Camera/",
-                displayName = "IMG_20261225_143000.jpg",
-                capturedAtMs = now - 5_000L,
-                nowMs = now,
-                mediaId = 44L,
-                lastImportedId = 41L
-            )
-        )
-
-        // Screen Write document has matching aspect ratio, locked background screenshot layer, unlocked active notes layer
+    fun shareImageBuildsTwoLayerInfiniteModeDocument() {
         val doc = com.excalidraw.android.io.ScreenshotProjectBuilder.buildScreenWriteDocument(
             title = "Screenshot 14:35:00",
             imageBase64 = "abc123",

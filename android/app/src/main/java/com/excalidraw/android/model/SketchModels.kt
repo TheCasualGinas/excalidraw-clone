@@ -106,12 +106,10 @@ data class GestureSettings(
     val sPenButtonMode: SPenButtonMode = SPenButtonMode.TOGGLE_PEN_ERASER,
     /** Procreate-style QuickShape: draw freehand and hold still to snap to Line / Ellipse / Rect / Triangle. */
     val quickShapeEnabled: Boolean = true,
-    /** Show 1-tap "Aa -> Chữ" pill after writing strokes to convert Vietnamese/English handwriting to Script text. */
-    val handwritingToTextEnabled: Boolean = true,
-    /** When enabled, automatically converts a handwritten line to Script text ~1.2s after pausing. */
-    val autoConvertHandwriting: Boolean = false,
-    /** Screen Write: when launched by pulling S Pen, auto-create a project with the latest screenshot taken <= 30s ago. */
-    val autoImportScreenshotOnSPen: Boolean = true
+    /** Scratch back-and-forth with pen over text or strokes to erase them immediately (Notes-style). */
+    val scratchToEraseEnabled: Boolean = true,
+    /** Silently converts handwritten Vietnamese/English lines to aligned Script text ~1.0s after pausing (no popup). */
+    val autoConvertHandwriting: Boolean = false
 ) {
     companion object {
         val oneFingerDragOptions = listOf(

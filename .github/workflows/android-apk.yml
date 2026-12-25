@@ -70,11 +70,15 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Sửa lỗi rút S Pen không tự dán ảnh chụp màn hình (< 30 giây)**:
-            - Bổ sung cơ chế đọc ảnh chụp màn hình dự phòng trực tiếp qua **Shizuku** (không cần cấp thêm quyền lưu trữ) song song với \`MediaStore\` (có tự thử lại khi Android 16 đang ghi xong file ảnh) và bắt trực tiếp trong \`onResume()\` khi rút S Pen.
-          - **Đưa ảnh chụp màn hình & Share ảnh vào Infinite Mode**:
-            - Cả 2 luồng (**rút S Pen sau khi chụp màn hình < 30s** và **bấm Share ảnh từ thanh preview**) đều tự tạo dự án mới ở **Infinite Mode** (nền chấm Dotted, ảnh căn giữa gọn gàng trên **Layer 1 khóa**, **Layer 2 Ghi chú** mở sẵn để khoanh vẽ & zoom/pan tự do vô hạn xung quanh ảnh).
-          - **Giữ nguyên toàn bộ tính năng v0.6.0**: bỏ toàn bộ popup thông báo, cụm Bút/Tẩy ẩn UI chỉ còn 2 icon gọn, bấm nút cạnh S Pen đổi Bút ↔ Tẩy, đổi kích thước trang, Page Mode cuộn dọc như PDF, Archive, QuickShape, và Nhận diện chữ viết tay offline.
+          - **Hết giật lag khi viết bằng S Pen & bỏ hoàn toàn popup chữ ở đáy màn hình**:
+            - Thêm lớp **cache ảnh nền (Background Bitmap Cache)** thứ 4 cho chấm/lưới/dòng kẻ và gom lô vẽ nét (\`drawPoints\`/\`drawLines\` & batching \`drawPath\`), giảm hàng nghìn lệnh vẽ GPU xuống chỉ còn vài lệnh mỗi khung hình 120Hz.
+            - Loại bỏ hoàn toàn nút popup \`"Aa → Chữ"\` và chặn recompose giữa nét viết (giãn auto-save xuống 2s không làm mới UI khi đang vẽ) — chuyển chữ viết tay chạy ngầm mượt mà sau ~1 giây ngừng viết.
+          - **Tự căn chữ viết tay thẳng hàng đẹp mắt**:
+            - Khi viết tiếp các từ sát nhau trên cùng một hàng, app tự ghép thẳng tắp trên cùng đường cơ sở (\`y\`) và đồng bộ cỡ chữ (\`fontSize\`).
+            - Khi xuống dòng mới bên dưới, tự căn thẳng lề trái với dòng trên (và tự hít dòng kẻ khi dùng Page Mode kiểu \`Lines\`).
+          - **Gạch xóa nhanh kiểu Apple/Samsung Notes (Scratch-to-Erase)**:
+            - Gạch nguệch ngoạc qua lại bằng bút đè lên chữ hoặc nét vẽ để xóa ngay vùng bị gạch (nếu gạch đè lên 1 từ trong câu dài thì xóa đúng từ đó, vẫn giữ các từ còn lại, rung nhẹ xác nhận và hỗ trợ 1 chạm Undo khôi phục).
+          - **Bỏ tự quét ảnh chụp màn hình khi rút bút**: giữ nguyên luồng **Share ảnh → Infinite Mode** siêu ổn định và bỏ quyền đọc ảnh không cần thiết.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.CenterFocusStrong
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -67,7 +66,6 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -145,8 +143,7 @@ data class FileMenuActions(
     val onDownloadUpdate: (ReleaseUpdateInfo) -> Unit,
     val onInstallUpdate: (String) -> Unit,
     val onClearActiveLayer: () -> Unit,
-    val onResetZoom: () -> Unit,
-    val onConvertHandwriting: () -> Unit = {}
+    val onResetZoom: () -> Unit
 )
 
 @Composable
@@ -197,6 +194,9 @@ fun SketchScreen(
                 SketchCanvasView(context).apply {
                     onElementCommitted = { el -> viewModel.addElementToActiveLayer(el) }
                     onElementsErased = { ids -> viewModel.eraseElements(ids) }
+                    onScratchErased = { outcome ->
+                        viewModel.applyScratchErase(outcome.eraseIds, outcome.updatedTexts)
+                    }
                     onElementMoved = { id, dx, dy -> viewModel.moveElementInActiveLayer(id, dx, dy) }
                     onElementResized = { id, nw, nh -> viewModel.resizeElementInActiveLayer(id, nw, nh) }
                     onElementSelected = { id -> viewModel.selectElement(id) }
@@ -421,10 +421,8 @@ fun SketchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Floating Action Row above bottom tool dock: [Aa -> Chữ] (when handwriting strokes exist) + [Layers]
+                // Floating Layers button above bottom tool dock (no bottom handwriting popup!)
                 if (!showStylePanel) {
-                    val showHandwritingPill = uiState.gestureSettings.handwritingToTextEnabled &&
-                        (uiState.pendingHandwritingStrokeIds.isNotEmpty() || uiState.isRecognizingHandwriting)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -433,64 +431,6 @@ fun SketchScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (showHandwritingPill) {
-                            Surface(
-                                onClick = {
-                                    if (!uiState.isRecognizingHandwriting) {
-                                        fileActions.onConvertHandwriting()
-                                    }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                shadowElevation = 4.dp,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (uiState.isRecognizingHandwriting) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = "Đang đọc chữ...",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoFixHigh,
-                                            contentDescription = "Chuyển nét viết tay sang chữ Script",
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            text = "Aa → Chữ",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Ẩn nút chuyển chữ",
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable { viewModel.clearPendingHandwriting() }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         Surface(
                             onClick = { showLayersSheet = true },
                             shape = RoundedCornerShape(16.dp),

@@ -6,38 +6,45 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.CanvasPattern
+import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.Layer
 import com.excalidraw.android.model.SketchDocument
-import com.excalidraw.android.model.SketchElement
 import com.excalidraw.android.model.ViewportState
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 3-tier offscreen Bitmap caching engine for lag-free S Pen drawing with many layers/strokes.
+ * 4-tier offscreen Bitmap caching engine for locked 120Hz S Pen drawing:
  *
  * Tiers:
+ * 0. [backgroundBitmap]: Infinite/Page background, dot/line/grid pattern, paper shadows & non-active pages.
+ *    Rebuilt ONLY when viewport, mode, pattern, theme, page size, or non-active pages change.
  * 1. [belowActiveBitmap]: Composite of all visible layers strictly below activeLayer (zIndex < active).
  * 2. [activeStaticBitmap]: Committed elements of activeLayer (drawn at full opacity, blitted at layer.opacity).
  *    Supports O(1) incremental append when a single new element is added!
  * 3. [aboveActiveBitmap]: Composite of all visible layers strictly above activeLayer (zIndex > active).
  *
- * During an active S Pen stroke, zero bitmaps are rebuilt: onDraw simply blits these 3 bitmaps
- * and renders only the single in-progress stroke on top of [activeStaticBitmap].
+ * During an active S Pen stroke, zero bitmaps are rebuilt: onDraw simply blits these 4 bitmaps
+ * in 4 GPU texture blits and renders only the single in-progress stroke on top of [activeStaticBitmap].
  */
 class LayerCacheManager(private val renderer: SketchRenderer) {
 
     private var width: Int = 0
     private var height: Int = 0
 
+    private var backgroundBitmap: Bitmap? = null
     private var belowActiveBitmap: Bitmap? = null
     private var activeStaticBitmap: Bitmap? = null
     private var aboveActiveBitmap: Bitmap? = null
 
+    private var backgroundCanvas: Canvas? = null
     private var belowCanvas: Canvas? = null
     private var activeCanvas: Canvas? = null
     private var aboveCanvas: Canvas? = null
 
+    private var backgroundSignature: BackgroundSig? = null
     private var belowSignature: List<LayerSig> = emptyList()
     private var aboveSignature: List<LayerSig> = emptyList()
     private var activeLayerIdCached: String? = null
@@ -52,6 +59,18 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     private val blitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val deltaMatrix = Matrix()
 
+    private data class BackgroundSig(
+        val canvasMode: CanvasMode,
+        val pattern: CanvasPattern,
+        val isDarkTheme: Boolean,
+        val backgroundColor: Int,
+        val pageWidth: Float,
+        val pageHeight: Float,
+        val pageCount: Int,
+        val currentPageIndex: Int,
+        val otherPagesHash: Long
+    )
+
     private data class LayerSig(
         val id: String,
         val revision: Long,
@@ -61,16 +80,18 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
 
     fun ensureSize(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        if (w == width && h == height && belowActiveBitmap != null) return
+        if (w == width && h == height && backgroundBitmap != null && belowActiveBitmap != null) return
 
         recycleBitmaps()
         width = w
         height = h
 
+        backgroundBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         belowActiveBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         activeStaticBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         aboveActiveBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
 
+        backgroundCanvas = Canvas(backgroundBitmap!!)
         belowCanvas = Canvas(belowActiveBitmap!!)
         activeCanvas = Canvas(activeStaticBitmap!!)
         aboveCanvas = Canvas(aboveActiveBitmap!!)
@@ -79,12 +100,30 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     }
 
     fun invalidateAll() {
+        backgroundSignature = null
         belowSignature = emptyList()
         aboveSignature = emptyList()
         activeLayerIdCached = null
         activeRevisionCached = -1L
         activeElementIdsCached = emptyList()
         activeExcludedIdsCached = emptySet()
+    }
+
+    private fun computeOtherPagesHash(document: SketchDocument): Long {
+        if (document.canvasMode != CanvasMode.PAGE || document.pages.size <= 1) return 0L
+        var h = 1125899906842597L
+        for (idx in document.pages.indices) {
+            if (idx == document.currentPageIndex) continue
+            val page = document.pages[idx]
+            h = h * 31L + idx
+            for (layer in page.layers) {
+                h = h * 31L + layer.id.hashCode()
+                h = h * 31L + layer.revision
+                h = h * 31L + if (layer.isVisible) 1L else 0L
+                h = h * 31L + (layer.opacity * 1000f).toLong()
+            }
+        }
+        return h
     }
 
     /**
@@ -99,7 +138,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         deferForViewportGesture: Boolean = false
     ) {
         if (width <= 0 || height <= 0) return
-        if (deferForViewportGesture && activeLayerIdCached != null) {
+        if (deferForViewportGesture && activeLayerIdCached != null && backgroundSignature != null) {
             // Keep existing bitmaps during pan/zoom; they will be drawn with deltaMatrix.
             return
         }
@@ -110,6 +149,25 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
             cachedViewport = viewport
             cachedPageTopY = pageTopY
             invalidateAll()
+        }
+
+        // 0. Sync background tier (patterns, page sheets & non-active pages)
+        val nextBgSig = BackgroundSig(
+            canvasMode = document.canvasMode,
+            pattern = document.effectivePattern,
+            isDarkTheme = document.isDarkTheme,
+            backgroundColor = document.backgroundColor,
+            pageWidth = document.pageWidth,
+            pageHeight = document.pageHeight,
+            pageCount = document.pageCount,
+            currentPageIndex = document.currentPageIndex,
+            otherPagesHash = computeOtherPagesHash(document)
+        )
+        if (viewportChanged || nextBgSig != backgroundSignature) {
+            backgroundCanvas?.let { bgCanvas ->
+                renderer.drawViewportBackground(bgCanvas, document, viewport, width, height)
+            }
+            backgroundSignature = nextBgSig
         }
 
         val sorted = document.sortedLayers
@@ -224,6 +282,27 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         return deltaMatrix
     }
 
+    fun drawBackground(canvas: Canvas, document: SketchDocument, liveViewport: ViewportState) {
+        val bmp = backgroundBitmap
+        if (bmp == null || backgroundSignature == null) {
+            renderer.drawViewportBackground(canvas, document, liveViewport, width, height)
+            return
+        }
+        blitPaint.alpha = 255
+        val matrix = computeDeltaMatrix(liveViewport)
+        if (matrix != null) {
+            val baseColor = if (document.canvasMode == CanvasMode.PAGE) {
+                if (document.isDarkTheme) ExcalidrawPalette.DARK_DESK_BG else ExcalidrawPalette.LIGHT_DESK_BG
+            } else {
+                document.backgroundColor
+            }
+            canvas.drawColor(baseColor)
+            canvas.drawBitmap(bmp, matrix, blitPaint)
+        } else {
+            canvas.drawBitmap(bmp, 0f, 0f, blitPaint)
+        }
+    }
+
     fun drawBelowActive(canvas: Canvas, liveViewport: ViewportState) {
         val bmp = belowActiveBitmap ?: return
         blitPaint.alpha = 255
@@ -286,12 +365,15 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     }
 
     fun recycleBitmaps() {
+        backgroundBitmap?.recycle()
         belowActiveBitmap?.recycle()
         activeStaticBitmap?.recycle()
         aboveActiveBitmap?.recycle()
+        backgroundBitmap = null
         belowActiveBitmap = null
         activeStaticBitmap = null
         aboveActiveBitmap = null
+        backgroundCanvas = null
         belowCanvas = null
         activeCanvas = null
         aboveCanvas = null

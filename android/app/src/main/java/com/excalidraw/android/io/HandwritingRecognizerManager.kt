@@ -1,5 +1,7 @@
 package com.excalidraw.android.io
 
+import com.excalidraw.android.model.CanvasMode
+import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.SketchElement
 import com.excalidraw.android.model.TextFontStyle
 import com.google.android.gms.tasks.Task
@@ -17,7 +19,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
 
 sealed class HandwritingModelState {
     data object NotDownloaded : HandwritingModelState()
@@ -27,10 +32,26 @@ sealed class HandwritingModelState {
 }
 
 /**
+ * Result of converting a handwritten stroke cluster into aligned Script text.
+ * If [mergedExistingTextId] is non-null, the caller should replace BOTH the stroke IDs
+ * and [mergedExistingTextId] with [textElement] in a single atomic Undoable edit.
+ */
+data class HandwritingTextPlacement(
+    val textElement: SketchElement.Text,
+    val mergedExistingTextId: String? = null
+)
+
+/**
  * Pure-Kotlin helper for turning recognized handwriting text & stroke cluster bounds
- * into a crisp single-line Script [SketchElement.Text]. Unit-testable on JVM.
+ * into straight, cleanly aligned Script [SketchElement.Text]. Unit-testable on JVM.
  */
 object HandwritingTextConverter {
+
+    private const val NOTEBOOK_TOP_MARGIN = 76f
+    private const val NOTEBOOK_LINE_SPACING = 38f
+    private const val NOTEBOOK_LEFT_MARGIN_X = 80f
+
+    private val PUNCTUATION_NO_LEADING_SPACE = setOf('.', ',', '!', '?', ':', ';', ')', ']', '}')
 
     /** Normalizes ML Kit output into a clean single line (Vietnamese + English). */
     fun normalizeSingleLine(raw: String): String =
@@ -40,7 +61,8 @@ object HandwritingTextConverter {
 
     /**
      * Checks whether a newly drawn FreeDraw stroke belongs to the same horizontal writing line
-     * as the existing pending handwriting cluster.
+     * as the existing pending handwriting cluster. Tight vertical thresholds keep stacked lines
+     * separate while still keeping Vietnamese diacritics and i/j dots inside the same line.
      */
     fun belongsToSameLineCluster(
         existingStrokes: List<SketchElement.FreeDraw>,
@@ -59,24 +81,32 @@ object HandwritingTextConverter {
             if (b.bottom > maxY) maxY = b.bottom
         }
         val nb = newStroke.boundingBox()
-        val clusterH = max(36f, maxY - minY)
-        val verticalMargin = max(68f, clusterH * 1.15f)
-        val horizontalMargin = max(140f, clusterH * 3.0f)
+        val clusterH = max(32f, maxY - minY)
+        val clusterCenterY = (minY + maxY) * 0.5f
+        val newCenterY = (nb.top + nb.bottom) * 0.5f
 
-        val verticallyAligned = nb.bottom >= (minY - verticalMargin) && nb.top <= (maxY + verticalMargin)
+        val verticalMargin = max(32f, clusterH * 0.65f)
+        val horizontalMargin = max(145f, clusterH * 3.0f)
+
+        val verticallyAligned = nb.bottom >= (minY - verticalMargin) &&
+            nb.top <= (maxY + verticalMargin) &&
+            abs(newCenterY - clusterCenterY) <= max(46f, clusterH * 0.9f)
         val horizontallyClose = nb.left <= (maxX + horizontalMargin) && nb.right >= (minX - horizontalMargin)
         return verticallyAligned && horizontallyClose
     }
 
     /**
-     * Builds a single-line Script [SketchElement.Text] anchored to the cluster's bounding box,
-     * with font size matched naturally to the handwritten line height.
+     * Builds an aligned Script [SketchElement.Text] (or merges directly onto an adjacent same-row
+     * [SketchElement.Text] so words written near each other stay ruler-straight with matching size).
      */
-    fun buildTextElement(
+    fun buildAlignedTextPlacement(
         strokes: List<SketchElement.FreeDraw>,
         recognizedText: String,
+        existingTexts: List<SketchElement.Text> = emptyList(),
+        canvasMode: CanvasMode = CanvasMode.INFINITE,
+        canvasPattern: CanvasPattern = CanvasPattern.DOTTED,
         measureBounds: (String, Float) -> Pair<Float, Float>
-    ): SketchElement.Text? {
+    ): HandwritingTextPlacement? {
         val clean = normalizeSingleLine(recognizedText)
         if (clean.isEmpty() || strokes.isEmpty()) return null
 
@@ -93,24 +123,164 @@ object HandwritingTextConverter {
         }
 
         val strokeHeight = max(24f, maxY - minY)
-        // Handwritten Vietnamese accents add ~25% vertical span; scale fontSize cleanly to match
-        val fontSize = (strokeHeight * 0.72f).coerceIn(22f, 64f)
-        val (w, h) = measureBounds(clean, fontSize)
-        val centerY = (minY + maxY) * 0.5f
-        val yTop = centerY - h * 0.5f
+        val rawFontSize = (strokeHeight * 0.72f).coerceIn(22f, 64f)
+        val clusterCenterY = (minY + maxY) * 0.5f
 
-        return SketchElement.Text(
-            x = minX,
-            y = yTop,
-            width = w,
-            height = h,
-            text = clean,
-            fontSize = fontSize,
-            fontStyle = TextFontStyle.SCRIPT,
-            strokeColor = strokes.last().strokeColor,
-            opacity = strokes.last().opacity
+        // 1. Look for an existing Text on the same horizontal row
+        val sameRowNeighbor = existingTexts
+            .filter { t ->
+                val tCenterY = t.y + t.height * 0.5f
+                abs(clusterCenterY - tCenterY) <= max(46f, max(t.height, strokeHeight) * 0.85f)
+            }
+            .minByOrNull { t ->
+                val gapRight = minX - (t.x + t.width)
+                val gapLeft = t.x - maxX
+                when {
+                    gapRight >= -t.fontSize * 1.2f -> abs(gapRight)
+                    gapLeft >= -t.fontSize * 0.8f -> abs(gapLeft) + 4f
+                    else -> min(abs(minX - t.x), abs(maxX - (t.x + t.width))) + 20f
+                }
+            }
+
+        if (sameRowNeighbor != null) {
+            val gapRight = minX - (sameRowNeighbor.x + sameRowNeighbor.width)
+            val gapLeft = sameRowNeighbor.x - maxX
+
+            // 1A. Closely written immediately to the right of existing text -> merge cleanly onto one straight line
+            if (gapRight >= -sameRowNeighbor.fontSize * 1.2f && gapRight <= max(110f, sameRowNeighbor.fontSize * 3.5f)) {
+                val noSpace = clean.firstOrNull() in PUNCTUATION_NO_LEADING_SPACE
+                val mergedText = if (noSpace) "${sameRowNeighbor.text}$clean" else "${sameRowNeighbor.text} $clean"
+                val (mw, mh) = measureBounds(mergedText, sameRowNeighbor.fontSize)
+                return HandwritingTextPlacement(
+                    textElement = sameRowNeighbor.copy(
+                        text = mergedText,
+                        width = mw,
+                        height = mh
+                    ),
+                    mergedExistingTextId = sameRowNeighbor.id
+                )
+            }
+
+            // 1B. Closely written immediately to the left of existing text -> prepend cleanly on the same line
+            if (gapLeft >= -sameRowNeighbor.fontSize * 0.8f && gapLeft <= max(90f, sameRowNeighbor.fontSize * 2.5f)) {
+                val mergedText = "$clean ${sameRowNeighbor.text}"
+                val (mw, mh) = measureBounds(mergedText, sameRowNeighbor.fontSize)
+                return HandwritingTextPlacement(
+                    textElement = sameRowNeighbor.copy(
+                        x = min(minX, sameRowNeighbor.x),
+                        text = mergedText,
+                        width = mw,
+                        height = mh
+                    ),
+                    mergedExistingTextId = sameRowNeighbor.id
+                )
+            }
+
+            // 1C. Same row, further apart horizontally -> snap exact y and fontSize so the entire row stays straight
+            if (min(abs(gapRight), abs(gapLeft)) <= 650f) {
+                val fontSize = sameRowNeighbor.fontSize
+                val (w, h) = measureBounds(clean, fontSize)
+                val safeX = if (minX >= sameRowNeighbor.x && minX < sameRowNeighbor.x + sameRowNeighbor.width + fontSize * 0.4f) {
+                    sameRowNeighbor.x + sameRowNeighbor.width + fontSize * 0.4f
+                } else {
+                    minX
+                }
+                return HandwritingTextPlacement(
+                    textElement = SketchElement.Text(
+                        x = safeX,
+                        y = sameRowNeighbor.y,
+                        width = w,
+                        height = h,
+                        text = clean,
+                        fontSize = fontSize,
+                        fontStyle = TextFontStyle.SCRIPT,
+                        strokeColor = strokes.last().strokeColor,
+                        opacity = strokes.last().opacity
+                    )
+                )
+            }
+        }
+
+        // 2. Check for a line directly above (multi-line notes) -> align left margin x & fontSize cleanly
+        val aboveLine = existingTexts
+            .filter { t ->
+                val dy = clusterCenterY - (t.y + t.height * 0.5f)
+                dy in (t.height * 0.45f)..(max(150f, t.height * 3.8f)) &&
+                    abs(minX - t.x) <= max(84f, t.fontSize * 2.8f)
+            }
+            .minByOrNull { t -> clusterCenterY - (t.y + t.height * 0.5f) }
+
+        val useNotebookSnap = canvasMode == CanvasMode.PAGE && canvasPattern == CanvasPattern.LINES
+
+        if (aboveLine != null) {
+            val fontSize = aboveLine.fontSize
+            val (w, h) = measureBounds(clean, fontSize)
+            val minLineY = aboveLine.y + aboveLine.height + max(6f, fontSize * 0.18f)
+            var yTop = max(clusterCenterY - h * 0.5f, minLineY)
+            if (useNotebookSnap) {
+                val snapped = snapYToNotebookLine(yTop, h)
+                if (snapped >= aboveLine.y + aboveLine.height * 0.75f) {
+                    yTop = snapped
+                }
+            }
+            return HandwritingTextPlacement(
+                textElement = SketchElement.Text(
+                    x = aboveLine.x,
+                    y = yTop,
+                    width = w,
+                    height = h,
+                    text = clean,
+                    fontSize = fontSize,
+                    fontStyle = TextFontStyle.SCRIPT,
+                    strokeColor = strokes.last().strokeColor,
+                    opacity = strokes.last().opacity
+                )
+            )
+        }
+
+        // 3. Standalone line (snap cleanly to notebook lines & margin in Page Mode + LINES)
+        val (w, h) = measureBounds(clean, rawFontSize)
+        var x = minX
+        var yTop = clusterCenterY - h * 0.5f
+        if (useNotebookSnap) {
+            yTop = snapYToNotebookLine(yTop, h)
+            if (x in 48f..114f) {
+                x = NOTEBOOK_LEFT_MARGIN_X
+            }
+        }
+
+        return HandwritingTextPlacement(
+            textElement = SketchElement.Text(
+                x = x,
+                y = yTop,
+                width = w,
+                height = h,
+                text = clean,
+                fontSize = rawFontSize,
+                fontStyle = TextFontStyle.SCRIPT,
+                strokeColor = strokes.last().strokeColor,
+                opacity = strokes.last().opacity
+            )
         )
     }
+
+    private fun snapYToNotebookLine(yTop: Float, textHeight: Float): Float {
+        val baseline = yTop + textHeight * 0.82f
+        val rowIndex = max(0f, round((baseline - NOTEBOOK_TOP_MARGIN) / NOTEBOOK_LINE_SPACING))
+        val snappedBaseline = NOTEBOOK_TOP_MARGIN + rowIndex * NOTEBOOK_LINE_SPACING
+        return snappedBaseline - textHeight * 0.82f
+    }
+
+    /** Convenience single-element builder without neighbor merging. */
+    fun buildTextElement(
+        strokes: List<SketchElement.FreeDraw>,
+        recognizedText: String,
+        measureBounds: (String, Float) -> Pair<Float, Float>
+    ): SketchElement.Text? = buildAlignedTextPlacement(
+        strokes = strokes,
+        recognizedText = recognizedText,
+        measureBounds = measureBounds
+    )?.textElement
 }
 
 /**

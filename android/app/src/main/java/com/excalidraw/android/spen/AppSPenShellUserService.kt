@@ -103,48 +103,6 @@ class AppSPenShellUserService : IAppSPenShellService.Stub {
         }
     }
 
-    override fun copyRecentScreenshotTo(destPath: String?, maxAgeSeconds: Long): String {
-        if (destPath.isNullOrBlank()) return ""
-        return try {
-            val nowMs = System.currentTimeMillis()
-            val maxAgeMs = maxAgeSeconds.coerceIn(5L, 120L) * 1000L
-            val dirs = listOf(
-                java.io.File("/storage/emulated/0/Pictures/Screenshots"),
-                java.io.File("/storage/emulated/0/DCIM/Screenshots")
-            )
-            var newest: java.io.File? = null
-            var newestTime = 0L
-            for (dir in dirs) {
-                if (!dir.isDirectory) continue
-                val files = dir.listFiles() ?: continue
-                for (f in files) {
-                    if (!f.isFile) continue
-                    val n = f.name.lowercase()
-                    if (n.startsWith(".") || n.contains(".pending")) continue
-                    if (!(n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp"))) continue
-                    if (f.length() < 1024L) continue
-                    val mt = f.lastModified()
-                    val age = nowMs - mt
-                    if (age in -3_000L..maxAgeMs && mt > newestTime) {
-                        newest = f
-                        newestTime = mt
-                    }
-                }
-            }
-            val target = newest ?: return ""
-            val dest = java.io.File(destPath)
-            dest.parentFile?.mkdirs()
-            target.inputStream().use { input ->
-                dest.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-            "$newestTime|${target.name}"
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
     private fun discoverPenEventDevice(): String? {
         val out = runCommand("getevent -lp")
         var currentDev: String? = null
