@@ -19,6 +19,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +31,8 @@ import com.excalidraw.android.model.FingerGestureAction
 import com.excalidraw.android.model.GestureSettings
 import com.excalidraw.android.model.ThemePreference
 import com.excalidraw.android.spen.ShizukuSPenStatus
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,12 +93,66 @@ fun SettingsBottomSheet(
             // 2. Smart Drawing: Procreate QuickShape
             Text("Tự sửa hình (QuickShape)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
 
+            val holdSecLabel = formatHoldSeconds(gestureSettings.quickShapeHoldMs)
             SettingSwitchRow(
                 title = "Tự sửa hình kiểu Procreate (QuickShape)",
-                subtitle = "Vẽ bằng bút rồi giữ yên ~0.4s: nắn Đường thẳng, Elip (giữ thêm → Tròn), Chữ nhật (giữ thêm → Vuông), Tam giác",
+                subtitle = "Vẽ bằng bút rồi giữ yên ~$holdSecLabel: nắn Đường thẳng, Elip (giữ thêm → Tròn), Chữ nhật (giữ thêm → Vuông), Tam giác",
                 checked = gestureSettings.quickShapeEnabled,
                 onCheckedChange = { onUpdateGestures(gestureSettings.copy(quickShapeEnabled = it)) }
             )
+
+            if (gestureSettings.quickShapeEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Thời gian giữ yên",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = holdSecLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = gestureSettings.quickShapeHoldMs
+                            .coerceIn(GestureSettings.MIN_QUICK_SHAPE_HOLD_MS, GestureSettings.MAX_QUICK_SHAPE_HOLD_MS)
+                            .toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(
+                                GestureSettings.MIN_QUICK_SHAPE_HOLD_MS,
+                                GestureSettings.MAX_QUICK_SHAPE_HOLD_MS
+                            )
+                            if (snapped != gestureSettings.quickShapeHoldMs) {
+                                onUpdateGestures(gestureSettings.copy(quickShapeHoldMs = snapped))
+                            }
+                        },
+                        valueRange = GestureSettings.MIN_QUICK_SHAPE_HOLD_MS.toFloat()..GestureSettings.MAX_QUICK_SHAPE_HOLD_MS.toFloat(),
+                        steps = ((GestureSettings.MAX_QUICK_SHAPE_HOLD_MS - GestureSettings.MIN_QUICK_SHAPE_HOLD_MS) / 50) - 1,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(400 to "0.4s", 700 to "0.7s", 1000 to "1.0s", 1500 to "1.5s", 2000 to "2.0s").forEach { (ms, lbl) ->
+                            FilterChip(
+                                selected = gestureSettings.quickShapeHoldMs == ms,
+                                onClick = { onUpdateGestures(gestureSettings.copy(quickShapeHoldMs = ms)) },
+                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+            }
 
             HorizontalDivider()
 
@@ -260,5 +317,15 @@ private fun GestureSelectorRow(
                 )
             }
         }
+    }
+}
+
+private fun formatHoldSeconds(ms: Int): String {
+    val clamped = ms.coerceIn(GestureSettings.MIN_QUICK_SHAPE_HOLD_MS, GestureSettings.MAX_QUICK_SHAPE_HOLD_MS)
+    val sec = clamped / 1000f
+    return if (clamped % 100 == 0) {
+        String.format(Locale.US, "%.1fs", sec)
+    } else {
+        String.format(Locale.US, "%.2fs", sec)
     }
 }

@@ -633,7 +633,11 @@ class SketchCanvasView(
                         quickShapeHoldAnchorScreenX = sx
                         quickShapeHoldAnchorScreenY = sy
                         if (gestureSettings.quickShapeEnabled) {
-                            postDelayed(quickShapeSnapRunnable, 420L)
+                            val holdMs = gestureSettings.quickShapeHoldMs.coerceIn(
+                                GestureSettings.MIN_QUICK_SHAPE_HOLD_MS,
+                                GestureSettings.MAX_QUICK_SHAPE_HOLD_MS
+                            ).toLong()
+                            postDelayed(quickShapeSnapRunnable, holdMs)
                         }
                         invalidate()
                     }
@@ -755,7 +759,11 @@ class SketchCanvasView(
                                 quickShapeHoldAnchorScreenX = sx
                                 quickShapeHoldAnchorScreenY = sy
                                 removeCallbacks(quickShapeSnapRunnable)
-                                postDelayed(quickShapeSnapRunnable, 420L)
+                                val holdMs = gestureSettings.quickShapeHoldMs.coerceIn(
+                                    GestureSettings.MIN_QUICK_SHAPE_HOLD_MS,
+                                    GestureSettings.MAX_QUICK_SHAPE_HOLD_MS
+                                ).toLong()
+                                postDelayed(quickShapeSnapRunnable, holdMs)
                             }
                         }
                         invalidate()

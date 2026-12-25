@@ -244,6 +244,10 @@ class ProjectRepository(private val context: Context) {
             )
         }.getOrDefault(com.excalidraw.android.model.SPenButtonMode.TOGGLE_PEN_ERASER)
         val quickShape = prefs.getBoolean("gesture_quick_shape", true)
+        val quickShapeHoldMs = prefs.getInt(
+            "gesture_quick_shape_hold_ms",
+            GestureSettings.DEFAULT_QUICK_SHAPE_HOLD_MS
+        ).coerceIn(GestureSettings.MIN_QUICK_SHAPE_HOLD_MS, GestureSettings.MAX_QUICK_SHAPE_HOLD_MS)
         val stylusPressure = prefs.getBoolean("gesture_stylus_pressure", true)
         return GestureSettings(
             stylusPriority = stylusPriority,
@@ -252,11 +256,16 @@ class ProjectRepository(private val context: Context) {
             threeFingerTap = threeTap,
             sPenButtonMode = sPenButton,
             quickShapeEnabled = quickShape,
+            quickShapeHoldMs = quickShapeHoldMs,
             stylusPressureEnabled = stylusPressure
         )
     }
 
     fun saveGestureSettings(settings: GestureSettings) {
+        val clampedHoldMs = settings.quickShapeHoldMs.coerceIn(
+            GestureSettings.MIN_QUICK_SHAPE_HOLD_MS,
+            GestureSettings.MAX_QUICK_SHAPE_HOLD_MS
+        )
         prefs.edit()
             .putBoolean("gesture_stylus_priority", settings.stylusPriority)
             .putString("gesture_one_finger", settings.oneFingerDrag.name)
@@ -264,6 +273,7 @@ class ProjectRepository(private val context: Context) {
             .putString("gesture_three_tap", settings.threeFingerTap.name)
             .putString("gesture_spen_button_mode", settings.sPenButtonMode.name)
             .putBoolean("gesture_quick_shape", settings.quickShapeEnabled)
+            .putInt("gesture_quick_shape_hold_ms", clampedHoldMs)
             .putBoolean("gesture_stylus_pressure", settings.stylusPressureEnabled)
             .apply()
     }

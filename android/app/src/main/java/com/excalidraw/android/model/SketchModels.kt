@@ -106,10 +106,16 @@ data class GestureSettings(
     val sPenButtonMode: SPenButtonMode = SPenButtonMode.TOGGLE_PEN_ERASER,
     /** Procreate-style QuickShape: draw freehand and hold still to snap to Line / Ellipse / Rect / Triangle. */
     val quickShapeEnabled: Boolean = true,
+    /** Hold duration in milliseconds before QuickShape snaps a freehand stroke (300ms..2000ms, default 1000ms). */
+    val quickShapeHoldMs: Int = DEFAULT_QUICK_SHAPE_HOLD_MS,
     /** S Pen pressure-sensitive stroke width (smoothed with hysteresis); disable for 100% uniform ink like finger. */
     val stylusPressureEnabled: Boolean = true
 ) {
     companion object {
+        const val MIN_QUICK_SHAPE_HOLD_MS = 300
+        const val MAX_QUICK_SHAPE_HOLD_MS = 2000
+        const val DEFAULT_QUICK_SHAPE_HOLD_MS = 1000
+
         val oneFingerDragOptions = listOf(
             FingerGestureAction.PAN,
             FingerGestureAction.DRAW,

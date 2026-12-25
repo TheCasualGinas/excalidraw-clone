@@ -69,13 +69,10 @@ jobs:
           LAB_APK="spenlab/build/outputs/apk/release/spen-launch-lab-${LAB_TAG}.apk"
 
           cat <<EOF > /tmp/release-notes.md
-          ### Excalidraw Clone Android ${TAG} — Fix triệt để lỗi "Vẽ tay mượt, bút S Pen giật"
-          - **Gỡ bỏ \`requestUnbufferedDispatch\` gây giật lệch nhịp 240Hz ↔ 60Hz**:
-            - Trên màn hình 60Hz với bảng vẽ Wacom 240Hz, \`requestUnbufferedDispatch\` vô hiệu hóa bộ VSync resampling của Android khiến nét S Pen bị nhảy nhịp giật cục trong khi vẽ tay mượt. Giờ S Pen đi qua đúng ống VSync mượt y như vẽ tay (vẫn giữ trọn vẹn mọi điểm cong lịch sử 240Hz).
-          - **Sửa lỗi phân mảnh 40–80 \`Path\` trên mỗi nét S Pen & nhảy độ dày khi nhấc bút**:
-            - Do lực nhấn S Pen dao động 240Hz nên mỗi nét bút trước đây bị xé nhỏ thành hàng chục lệnh \`drawPath\` riêng lẻ, đồng thời công thức lực nhấn lúc đang vẽ (\`0.95x\`) lệch với lúc nhấc bút (\`1.15x\`). Giờ đã đồng nhất công thức + lọc trễ lực nhấn (hysteresis) giảm 40× lệnh vẽ GPU, nét bút mượt như vẽ tay.
-          - **Thêm công tắc "Cảm ứng lực nhấn bút S Pen"** trong Cài đặt (bật để đậm/nhạt theo lực đè mượt mà; tắt để nét đều tăm tắp 1 \`Path\` duy nhất y hệt vẽ tay).
-          - **Giảm tải sự kiện Hover 240Hz & lọc nhiễu Wacom 2.4px + ưu tiên S Pen kể cả khi tì cổ tay trước**.
+          ### Excalidraw Clone Android ${TAG} — Tùy chỉnh thời gian giữ QuickShape
+          - **Thêm thanh trượt chỉnh thời gian giữ yên QuickShape (\`0.3s – 2.0s\`, mặc định \`1.0s\`)**:
+            - Nằm ngay dưới mục **Tự sửa hình kiểu Procreate (QuickShape)** trong **Cài đặt**, kèm các nút chọn nhanh \`0.4s\`, \`0.7s\`, \`1.0s\`, \`1.5s\`, \`2.0s\` và tự động lưu lại.
+            - Mặc định nâng lên **\`1.0s\`** để viết tay chậm không bị nhận nhầm thành hình, chỉ khi cố ý giữ yên bút ~1 giây mới nắn hình.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).
