@@ -99,12 +99,10 @@ fun ProjectsScreen(
     var archivingProject by remember { mutableStateOf<ProjectSummary?>(null) }
     var purgingProject by remember { mutableStateOf<ProjectSummary?>(null) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
-    val snackbarHostState = remember { SnackbarHostState() }
-
     LaunchedEffect(statusMessage) {
-        val msg = statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
-        onMessageShown()
+        if (statusMessage != null) {
+            onMessageShown()
+        }
     }
 
     val hasUpdate = updateState is UpdateUiState.Available || updateState is UpdateUiState.ReadyToInstall
@@ -113,7 +111,6 @@ fun ProjectsScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Surface(
                 color = MaterialTheme.colorScheme.surface,

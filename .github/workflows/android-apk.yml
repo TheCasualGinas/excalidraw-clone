@@ -70,13 +70,14 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Bấm nút trên S Pen để đổi nhanh Bút ↔ Tẩy**:
-            - Đưa đầu bút lại gần màn hình (~1–2 cm) hoặc chạm màn hình rồi **bấm 1 cái** nút cạnh S Pen để chuyển đổi qua lại giữa **Bút ↔ Tẩy** (có rung nhẹ xác nhận; bắt đầy đủ cả \`BUTTON_STYLUS_PRIMARY/SECONDARY\`, \`BUTTON_SECONDARY\` và \`KEYCODE_STYLUS_BUTTON\` trên ROM AOSP / Evolution X 16).
-            - Có thể đổi hành động nút S Pen trong **Cài đặt** (*Bấm đổi Bút ↔ Tẩy* / *Giữ để Tẩy* / *Bấm để Undo* / *Tắt*).
-          - **Đổi độ rộng & độ dài trang (Page Mode)**:
-            - Mở **Menu (\`☰\`) → Đổi kích thước trang** hoặc bấm trực tiếp chip kích thước (VD: \`824×1166\`) trong bảng chọn bút/trang.
-            - Hỗ trợ chọn nhanh mẫu có sẵn (**A4 Dọc, A4 Ngang, A5, Vuông 1:1, Trang dài, 9:16**), nhập số / kéo thanh trượt độ rộng & độ dài tùy ý, và nút **⇄ Đảo ngang/dọc**.
-          - **Giữ nguyên toàn bộ tính năng v0.4.0**: Page Mode cuộn dọc như PDF (1 ngón cuộn dọc, 2 ngón pan/zoom tự do), luôn Full Screen né punch-hole & chế độ ẩn UI chỉ hiện 2 nút Bút/Tẩy, Lưu trữ dự án (Archive), QuickShape tự sửa hình kiểu Procreate, và Nhận diện chữ viết tay Anh + Việt offline (font Mali).
+          - **Chụp màn hình → Rút S Pen tự tạo dự án mới & dán ảnh (< 30 giây) (Screen Write)**:
+            - Chụp màn hình rồi rút S Pen trong vòng **30 giây**: app tự tạo dự án mới khớp đúng tỉ lệ ảnh chụp màn hình, dán ảnh vào **Layer 1 (\`Ảnh chụp màn hình\`, tự khóa)** và kích hoạt sẵn **Layer 2 (\`Ghi chú\`)** để khoanh/ghi chú thoải mái mà tẩy không bao giờ dính ảnh nền (chống lặp trùng ảnh).
+            - Cấp quyền đọc ảnh 1 lần trong **Cài đặt → Chụp màn hình → Rút bút tự dán (<30s)**; hỗ trợ thêm **Chia sẻ ảnh trực tiếp (\`Share\`)** từ thanh preview chụp màn hình Android vào thẳng app.
+          - **Thu gọn cụm Bút / Tẩy ở chế độ ẩn UI**:
+            - Bỏ chữ \`Bút\` / \`Tẩy\`, chỉ giữ **2 icon gọn** với đúng icon cục tẩy đồng bộ thanh công cụ dưới.
+          - **Bỏ toàn bộ popup thông báo (Snackbar)**:
+            - Tắt sạch popup thông báo khi thực hiện mọi thao tác trong app — trải nghiệm yên tĩnh, chỉ giữ phản hồi rung nhẹ.
+          - **Giữ nguyên toàn bộ tính năng v0.5.0**: bấm nút cạnh S Pen đổi Bút ↔ Tẩy, đổi độ rộng & độ dài trang, Page Mode cuộn dọc như PDF, luôn Full Screen né punch-hole, Archive lưu trữ dự án, QuickShape Procreate, và Nhận diện chữ viết tay Anh + Việt offline.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

@@ -175,9 +175,7 @@ fun SketchScreen(
     }
 
     LaunchedEffect(uiState.statusMessage) {
-        val msg = uiState.statusMessage
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+        if (uiState.statusMessage != null) {
             viewModel.clearMessage()
         }
     }
@@ -315,67 +313,32 @@ fun SketchScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shadowElevation = 5.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
-                    modifier = Modifier.padding(4.dp),
+                    modifier = Modifier.padding(5.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val penSelected = uiState.activeTool == ToolType.PEN
-                    val eraserSelected = uiState.activeTool == ToolType.ERASER
+                    val activeZenTool = if (uiState.isStylusSideButtonEraser) ToolType.ERASER else uiState.activeTool
 
-                    Surface(
-                        onClick = { viewModel.selectTool(ToolType.PEN) },
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (penSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        contentColor = if (penSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Bút",
-                                modifier = Modifier.size(19.dp),
-                                tint = if (penSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "Bút",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (penSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
+                    ToolButton(
+                        selected = activeZenTool == ToolType.PEN,
+                        contentDescription = "Bút",
+                        onClick = { viewModel.selectTool(ToolType.PEN) }
+                    ) { tint ->
+                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                     }
 
-                    Surface(
-                        onClick = { viewModel.selectTool(ToolType.ERASER) },
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (eraserSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        contentColor = if (eraserSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoFixOff,
-                                contentDescription = "Tẩy",
-                                modifier = Modifier.size(19.dp),
-                                tint = if (eraserSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "Tẩy",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (eraserSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
+                    ToolButton(
+                        selected = activeZenTool == ToolType.ERASER,
+                        contentDescription = "Tẩy",
+                        onClick = { viewModel.selectTool(ToolType.ERASER) }
+                    ) { tint ->
+                        EraserGlyph(tint = tint, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -594,15 +557,6 @@ fun SketchScreen(
                 )
             }
         }
-
-        // Snackbar
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 72.dp)
-        )
     }
 
     // 4. Slide-out Layer Panel Sheet

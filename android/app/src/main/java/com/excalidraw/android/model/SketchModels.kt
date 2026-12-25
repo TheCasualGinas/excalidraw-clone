@@ -109,7 +109,9 @@ data class GestureSettings(
     /** Show 1-tap "Aa -> Chữ" pill after writing strokes to convert Vietnamese/English handwriting to Script text. */
     val handwritingToTextEnabled: Boolean = true,
     /** When enabled, automatically converts a handwritten line to Script text ~1.2s after pausing. */
-    val autoConvertHandwriting: Boolean = false
+    val autoConvertHandwriting: Boolean = false,
+    /** Screen Write: when launched by pulling S Pen, auto-create a project with the latest screenshot taken <= 30s ago. */
+    val autoImportScreenshotOnSPen: Boolean = true
 ) {
     companion object {
         val oneFingerDragOptions = listOf(

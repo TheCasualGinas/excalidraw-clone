@@ -70,9 +70,18 @@ class MainActivity : ComponentActivity() {
     /** Single-thread dispatcher so project saves / archive / restore run strictly in order. */
     private val repoDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
+    private val hasImagePermissionState = mutableStateOf(false)
+
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    private val imagePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasImagePermissionState.value = granted ||
+            com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)
+    }
 
     private val roleNotesLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -339,10 +348,16 @@ class MainActivity : ComponentActivity() {
                         gestureSettings = uiState.gestureSettings,
                         shizukuStatus = shizukuStatus,
                         handwritingModelState = handwritingModelState,
+                        hasImagePermission = hasImagePermissionState.value,
                         onDismiss = { showSettingsSheet = false },
                         onSelectTheme = { viewModel.setThemePreference(it) },
                         onUpdateGestures = { viewModel.updateGestureSettings(it) },
                         onDownloadHandwritingModel = { downloadHandwritingModel() },
+                        onRequestImagePermission = {
+                            imagePermLauncher.launch(
+                                com.excalidraw.android.io.ScreenshotAutoImporter.requiredImagePermission()
+                            )
+                        },
                         onToggleShizukuAutoLaunch = { enable ->
                             if (enable && Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -426,6 +441,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuSPenManager.refresh()
+        hasImagePermissionState.value =
+            com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)
     }
 
     override fun onPause() {
@@ -440,22 +457,93 @@ class MainActivity : ComponentActivity() {
 
     private fun handleLaunchIntent(intent: Intent?, existingProjects: List<com.excalidraw.android.model.ProjectSummary>) {
         if (intent == null) return
+
+        // 1. Direct Share of screenshot / image from Android screenshot bar or Gallery
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            @Suppress("DEPRECATION")
+            val sharedUri: Uri? = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (sharedUri != null) {
+                openScreenWriteFromUri(sharedUri)
+                return
+            }
+        }
+
+        // 2. Opening external .excalidraw / .excalidrawproj.json file
         val incomingUri = intent.data
         if (incomingUri != null) {
             importUri(incomingUri)
             return
         }
 
-        // Instant jump into canvas when triggered by S Pen detach (Shizuku) or Lockscreen Note shortcut (ROLE_NOTES)
+        // 3. Instant jump when triggered by S Pen detach (Shizuku) or Lockscreen Note shortcut (ROLE_NOTES)
         val isQuickSketchLaunch = intent.action == Intent.ACTION_CREATE_NOTE ||
             intent.getBooleanExtra("spen_auto_launch", false)
         if (isQuickSketchLaunch) {
-            if (viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) return
-            val lastId = repository.getLastOpenedProjectId() ?: existingProjects.firstOrNull()?.id
-            if (lastId != null) {
-                openSavedProject(lastId)
+            val autoImportEnabled = viewModel.uiState.value.gestureSettings.autoImportScreenshotOnSPen
+            if (autoImportEnabled && com.excalidraw.android.io.ScreenshotAutoImporter.hasImagePermission(applicationContext)) {
+                val darkTheme = viewModel.uiState.value.effectiveDarkTheme
+                val alreadyInEditor = viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR
+                val currentDoc = if (alreadyInEditor) viewModel.uiState.value.document else null
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val screenWriteDoc = com.excalidraw.android.io.ScreenshotAutoImporter
+                        .findAndBuildRecentScreenshotProject(
+                            context = applicationContext,
+                            isDarkTheme = darkTheme,
+                            windowMs = com.excalidraw.android.io.ScreenshotProjectBuilder.DEFAULT_WINDOW_MS
+                        )
+                    if (screenWriteDoc != null) {
+                        withContext(repoDispatcher) {
+                            if (currentDoc != null) repository.saveProject(currentDoc)
+                            repository.saveProject(screenWriteDoc)
+                        }
+                        val updatedList = withContext(repoDispatcher) { repository.listProjects() }
+                        withContext(Dispatchers.Main) {
+                            viewModel.setProjectsList(updatedList)
+                            viewModel.openDocumentInEditor(screenWriteDoc)
+                            viewModel.selectTool(com.excalidraw.android.model.ToolType.PEN)
+                        }
+                        return@launch
+                    }
+                    withContext(Dispatchers.Main) {
+                        openFallbackQuickSketch(existingProjects)
+                    }
+                }
             } else {
-                viewModel.createAndOpenProject("Ghi chú nhanh", CanvasMode.PAGE)
+                openFallbackQuickSketch(existingProjects)
+            }
+        }
+    }
+
+    private fun openFallbackQuickSketch(existingProjects: List<com.excalidraw.android.model.ProjectSummary>) {
+        if (viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) return
+        val lastId = repository.getLastOpenedProjectId() ?: existingProjects.firstOrNull()?.id
+        if (lastId != null) {
+            openSavedProject(lastId)
+        } else {
+            viewModel.createAndOpenProject("Ghi chú nhanh", CanvasMode.PAGE)
+        }
+    }
+
+    private fun openScreenWriteFromUri(uri: Uri) {
+        val darkTheme = viewModel.uiState.value.effectiveDarkTheme
+        lifecycleScope.launch(Dispatchers.IO) {
+            val doc = com.excalidraw.android.io.ScreenshotAutoImporter.buildProjectFromImageUri(
+                context = applicationContext,
+                uri = uri,
+                isDarkTheme = darkTheme
+            ) ?: return@launch
+            withContext(repoDispatcher) {
+                repository.saveProject(doc)
+            }
+            val updatedList = withContext(repoDispatcher) { repository.listProjects() }
+            withContext(Dispatchers.Main) {
+                viewModel.setProjectsList(updatedList)
+                viewModel.openDocumentInEditor(doc)
+                viewModel.selectTool(com.excalidraw.android.model.ToolType.PEN)
             }
         }
     }

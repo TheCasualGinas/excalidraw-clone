@@ -607,4 +607,74 @@ class ExcalidrawAndroidTest {
         assertEquals(origW, vm.uiState.value.document.pageWidth, 0.01f)
         assertEquals(origH, vm.uiState.value.document.pageHeight, 0.01f)
     }
+
+    @Test
+    fun screenshotAutoImportWindowAndTwoLayerDocumentWorks() {
+        val now = 1_700_000_050_000L
+
+        // Fresh screenshot (12s old) -> matches
+        assertTrue(
+            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
+                relativePath = "Pictures/Screenshots/",
+                displayName = "Screenshot_20261225_143000.png",
+                capturedAtMs = now - 12_000L,
+                nowMs = now,
+                mediaId = 42L,
+                lastImportedId = 41L
+            )
+        )
+        // Same screenshot already imported -> ignored (no duplicate project)
+        assertFalse(
+            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
+                relativePath = "Pictures/Screenshots/",
+                displayName = "Screenshot_20261225_143000.png",
+                capturedAtMs = now - 12_000L,
+                nowMs = now,
+                mediaId = 42L,
+                lastImportedId = 42L
+            )
+        )
+        // Old screenshot (45s > 30s) -> ignored
+        assertFalse(
+            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
+                relativePath = "Pictures/Screenshots/",
+                displayName = "Screenshot_20261225_142900.png",
+                capturedAtMs = now - 45_000L,
+                nowMs = now,
+                mediaId = 43L,
+                lastImportedId = 41L
+            )
+        )
+        // Regular camera photo (not Screenshots folder) -> ignored
+        assertFalse(
+            com.excalidraw.android.io.ScreenshotProjectBuilder.isRecentScreenshot(
+                relativePath = "DCIM/Camera/",
+                displayName = "IMG_20261225_143000.jpg",
+                capturedAtMs = now - 5_000L,
+                nowMs = now,
+                mediaId = 44L,
+                lastImportedId = 41L
+            )
+        )
+
+        // Screen Write document has matching aspect ratio, locked background screenshot layer, unlocked active notes layer
+        val doc = com.excalidraw.android.io.ScreenshotProjectBuilder.buildScreenWriteDocument(
+            title = "Screenshot 14:35:00",
+            imageBase64 = "abc123",
+            mimeType = "image/jpeg",
+            pixelWidth = 1080,
+            pixelHeight = 2280,
+            isDarkTheme = true
+        )
+        assertEquals(CanvasMode.PAGE, doc.canvasMode)
+        assertEquals(CanvasPattern.BLANK, doc.canvasPattern)
+        assertEquals(10, doc.pageCount)
+        assertEquals(2, doc.layers.size)
+        assertTrue(doc.layers[0].isLocked)
+        assertEquals(1, doc.layers[0].elements.size)
+        assertFalse(doc.layers[1].isLocked)
+        assertEquals(doc.layers[1].id, doc.activeLayerId)
+        assertEquals(SketchDocument.DEFAULT_PAGE_WIDTH, doc.pageWidth, 0.1f)
+        assertEquals(SketchDocument.DEFAULT_PAGE_WIDTH * (2280f / 1080f), doc.pageHeight, 1.0f)
+    }
 }

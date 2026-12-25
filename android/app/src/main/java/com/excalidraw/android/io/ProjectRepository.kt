@@ -246,6 +246,7 @@ class ProjectRepository(private val context: Context) {
         val quickShape = prefs.getBoolean("gesture_quick_shape", true)
         val handwriting = prefs.getBoolean("gesture_handwriting_to_text", true)
         val autoHandwriting = prefs.getBoolean("gesture_auto_handwriting", false)
+        val autoScreenshot = prefs.getBoolean("gesture_auto_import_screenshot", true)
         return GestureSettings(
             stylusPriority = stylusPriority,
             oneFingerDrag = oneFinger,
@@ -254,7 +255,8 @@ class ProjectRepository(private val context: Context) {
             sPenButtonMode = sPenButton,
             quickShapeEnabled = quickShape,
             handwritingToTextEnabled = handwriting,
-            autoConvertHandwriting = autoHandwriting
+            autoConvertHandwriting = autoHandwriting,
+            autoImportScreenshotOnSPen = autoScreenshot
         )
     }
 
@@ -268,6 +270,7 @@ class ProjectRepository(private val context: Context) {
             .putBoolean("gesture_quick_shape", settings.quickShapeEnabled)
             .putBoolean("gesture_handwriting_to_text", settings.handwritingToTextEnabled)
             .putBoolean("gesture_auto_handwriting", settings.autoConvertHandwriting)
+            .putBoolean("gesture_auto_import_screenshot", settings.autoImportScreenshotOnSPen)
             .apply()
     }
 

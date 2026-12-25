@@ -39,10 +39,12 @@ fun SettingsBottomSheet(
     gestureSettings: GestureSettings,
     shizukuStatus: ShizukuSPenStatus,
     handwritingModelState: HandwritingModelState = HandwritingModelState.NotDownloaded,
+    hasImagePermission: Boolean = false,
     onDismiss: () -> Unit,
     onSelectTheme: (ThemePreference) -> Unit,
     onUpdateGestures: (GestureSettings) -> Unit,
     onDownloadHandwritingModel: () -> Unit = {},
+    onRequestImagePermission: () -> Unit = {},
     onToggleShizukuAutoLaunch: (Boolean) -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onToggleShizukuWake: (Boolean) -> Unit,
@@ -236,6 +238,31 @@ fun SettingsBottomSheet(
                     checked = shizukuStatus.invertPolarity,
                     onCheckedChange = onToggleShizukuInvert
                 )
+            }
+
+            SettingSwitchRow(
+                title = "Chụp màn hình → Rút bút tự dán (<30s)",
+                subtitle = if (hasImagePermission) {
+                    "Sẵn sàng ✓ — chụp màn hình rồi rút S Pen trong 30s sẽ tự tạo dự án mới và dán ảnh làm lớp nền"
+                } else {
+                    "Cần cấp quyền đọc Ảnh chụp màn hình (1 lần) để tự dán khi rút bút"
+                },
+                checked = gestureSettings.autoImportScreenshotOnSPen,
+                onCheckedChange = { enable ->
+                    onUpdateGestures(gestureSettings.copy(autoImportScreenshotOnSPen = enable))
+                    if (enable && !hasImagePermission) {
+                        onRequestImagePermission()
+                    }
+                }
+            )
+
+            if (gestureSettings.autoImportScreenshotOnSPen && !hasImagePermission) {
+                FilledTonalButton(
+                    onClick = onRequestImagePermission,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cấp quyền đọc Ảnh chụp màn hình")
+                }
             }
 
             OutlinedButton(
