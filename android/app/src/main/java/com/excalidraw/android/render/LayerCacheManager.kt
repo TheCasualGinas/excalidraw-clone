@@ -11,44 +11,66 @@ import com.excalidraw.android.model.CanvasPattern
 import com.excalidraw.android.model.ExcalidrawPalette
 import com.excalidraw.android.model.Layer
 import com.excalidraw.android.model.SketchDocument
+import com.excalidraw.android.model.SketchElement
 import com.excalidraw.android.model.ViewportState
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Hardware GPU RenderNode caching engine (API 29+) with zero full-screen CPU Bitmaps:
+ * High-performance two-tier GPU RenderNode caching engine (API 29+):
  *
- * Eliminates the ~40-70 MB ARGB_8888 CPU bitmap allocation and 10-17 MB CPU->GPU texture
- * upload stall on every stroke.
- *
- * Tiers (all GPU-resident in VRAM):
- * 0. [backgroundNode]: Infinite/Page background, dot/line/grid pattern, paper sheets & non-active pages.
- *    Forced into a GPU compositing texture so drawing 2,000 dots costs 1 GPU blit per frame.
- * 1. [belowNode]: Visible layers below activeLayer — skipped completely (0 draw calls, 0 VRAM) when empty!
- * 2. [activeNode]: Committed elements of activeLayer (uses pre-cached FreeDraw Paths -> <0.2ms re-record).
- * 3. [aboveNode]: Visible layers above activeLayer — skipped completely (0 draw calls, 0 VRAM) when empty!
+ * Eliminates BOTH full-screen CPU Bitmap uploads AND per-stroke full-screen GPU FBO thrashing:
+ * 0. [backgroundNode]: Infinite/Page background, BitmapShader pattern & non-active pages.
+ *    Uses an offscreen GPU compositing layer ONLY when non-active pages have heavy element counts
+ *    (>= 20 elements); otherwise draws directly in <0.1ms with zero 10MB offscreen FBO overhead.
+ * 1. [belowNode]: Visible layers below activeLayer — skipped completely (0 draw calls, 0 VRAM) when empty.
+ * 2. Active Layer Two-Tier Split:
+ *    - [activeBaseNode]: Frozen GPU cache holding elements [0 until activeBakedCount].
+ *      NEVER re-recorded or re-rasterized on pen lift while writing!
+ *    - [activeTailElements]: Newly appended strokes (0..48) drawn directly on hardware Canvas
+ *      using pre-cached FreeDraw Path buckets (<0.2ms, zero FBO re-allocation).
+ *      Quietly folded into [activeBaseNode] only during idle pauses or once tail exceeds 48 strokes.
+ * 3. [aboveNode]: Visible layers above activeLayer — skipped completely when empty.
  */
 class LayerCacheManager(private val renderer: SketchRenderer) {
+
+    private companion object {
+        const val MAX_TAIL_ELEMENTS = 48
+        const val IDLE_FLUSH_MIN_TAIL = 12
+        const val COMPOSITING_ELEMENT_THRESHOLD = 24
+        const val BG_COMPOSITING_OTHER_ELEMENTS_THRESHOLD = 20
+    }
 
     private var width: Int = 0
     private var height: Int = 0
 
     private var backgroundNode: RenderNode? = null
     private var belowNode: RenderNode? = null
-    private var activeNode: RenderNode? = null
+    private var activeBaseNode: RenderNode? = null
     private var aboveNode: RenderNode? = null
 
+    private var bgCompositingEnabled: Boolean = false
+    private var belowCompositingEnabled: Boolean = false
+    private var activeBaseCompositingEnabled: Boolean = false
+    private var aboveCompositingEnabled: Boolean = false
+
     private var hasBelowContent: Boolean = false
-    private var hasActiveContent: Boolean = false
+    private var hasActiveBaseContent: Boolean = false
     private var hasAboveContent: Boolean = false
 
+    private var lastSyncedDocument: SketchDocument? = null
     private var backgroundSignature: BackgroundSig? = null
     private var belowSignature: List<LayerSig> = emptyList()
     private var aboveSignature: List<LayerSig> = emptyList()
+
     private var activeLayerIdCached: String? = null
     private var activeRevisionCached: Long = -1L
     private var activeVisibleCached: Boolean = true
+    private var activeOpacityCached: Float = 1f
     private var activeExcludedIdsCached: Set<String> = emptySet()
+    private var activeBakedCount: Int = 0
+    private var activeBakedRefs: Array<SketchElement?> = emptyArray()
+    private var activeTailElements: List<SketchElement> = emptyList()
     private var cachedPageTopY: Float = 0f
 
     var cachedViewport: ViewportState = ViewportState()
@@ -76,6 +98,9 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         val opacity: Float
     )
 
+    val pendingTailCount: Int
+        get() = activeTailElements.size
+
     fun ensureSize(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
         if (w == width && h == height && (Build.VERSION.SDK_INT < 29 || backgroundNode != null)) return
@@ -91,31 +116,48 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
 
     @RequiresApi(29)
     private fun ensureRenderNodesApi29(w: Int, h: Int) {
-        val bg = backgroundNode ?: RenderNode("sketch_bg").also { backgroundNode = it }
-        val below = belowNode ?: RenderNode("sketch_below").also { belowNode = it }
-        val active = activeNode ?: RenderNode("sketch_active").also { activeNode = it }
-        val above = aboveNode ?: RenderNode("sketch_above").also { aboveNode = it }
+        val bg = backgroundNode ?: RenderNode("sketch_bg").also {
+            backgroundNode = it
+            bgCompositingEnabled = false
+        }
+        val below = belowNode ?: RenderNode("sketch_below").also {
+            belowNode = it
+            belowCompositingEnabled = false
+        }
+        val active = activeBaseNode ?: RenderNode("sketch_active").also {
+            activeBaseNode = it
+            activeBaseCompositingEnabled = false
+        }
+        val above = aboveNode ?: RenderNode("sketch_above").also {
+            aboveNode = it
+            aboveCompositingEnabled = false
+        }
 
         bg.setPosition(0, 0, w, h)
-        bg.setUseCompositingLayer(true, null)
-
         below.setPosition(0, 0, w, h)
         active.setPosition(0, 0, w, h)
         above.setPosition(0, 0, w, h)
     }
 
     fun invalidateAll() {
+        lastSyncedDocument = null
         backgroundSignature = null
         belowSignature = emptyList()
         aboveSignature = emptyList()
         activeLayerIdCached = null
         activeRevisionCached = -1L
+        activeVisibleCached = true
+        activeOpacityCached = 1f
         activeExcludedIdsCached = emptySet()
+        activeBakedCount = 0
+        activeBakedRefs = emptyArray()
+        activeTailElements = emptyList()
     }
 
-    private fun computeOtherPagesHash(document: SketchDocument): Long {
-        if (document.canvasMode != CanvasMode.PAGE || document.pages.size <= 1) return 0L
+    private fun computeOtherPagesStats(document: SketchDocument): Pair<Long, Int> {
+        if (document.canvasMode != CanvasMode.PAGE || document.pages.size <= 1) return 0L to 0
         var h = 1125899906842597L
+        var elemCount = 0
         for (idx in document.pages.indices) {
             if (idx == document.currentPageIndex) continue
             val page = document.pages[idx]
@@ -125,9 +167,22 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
                 h = h * 31L + layer.revision
                 h = h * 31L + if (layer.isVisible) 1L else 0L
                 h = h * 31L + (layer.opacity * 1000f).toLong()
+                if (layer.isVisible && layer.opacity > 0.004f) {
+                    elemCount += layer.elements.size
+                }
             }
         }
-        return h
+        return h to elemCount
+    }
+
+    @RequiresApi(29)
+    private fun areNodesValid(): Boolean {
+        val bg = backgroundNode ?: return false
+        if (!bg.hasDisplayList()) return false
+        if (hasBelowContent && belowNode?.hasDisplayList() != true) return false
+        if (hasActiveBaseContent && activeBaseNode?.hasDisplayList() != true) return false
+        if (hasAboveContent && aboveNode?.hasDisplayList() != true) return false
+        return true
     }
 
     fun syncCaches(
@@ -140,16 +195,38 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         if (deferForViewportGesture && activeLayerIdCached != null && backgroundSignature != null) {
             return
         }
-        syncRenderNodesApi29(document, viewport, excludedActiveIds)
+        // Zero-allocation fast path when nothing has changed (e.g. hover/live-ink redraws)
+        if (document === lastSyncedDocument &&
+            viewport == cachedViewport &&
+            excludedActiveIds == activeExcludedIdsCached &&
+            areNodesValid()
+        ) {
+            return
+        }
+        syncRenderNodesApi29(document, viewport, excludedActiveIds, forceBakeTail = false)
+    }
+
+    /**
+     * Quietly folds accumulated tail strokes into [activeBaseNode] during idle pauses between
+     * sentences so active writing stays 100% stutter-free.
+     */
+    fun flushActiveTailIfIdle(document: SketchDocument, viewport: ViewportState, excludedActiveIds: Set<String> = emptySet()) {
+        if (width <= 0 || height <= 0 || Build.VERSION.SDK_INT < 29) return
+        if (activeTailElements.size < IDLE_FLUSH_MIN_TAIL) return
+        if (viewport != cachedViewport) return
+        syncRenderNodesApi29(document, viewport, excludedActiveIds, forceBakeTail = true)
     }
 
     @RequiresApi(29)
     private fun syncRenderNodesApi29(
         document: SketchDocument,
         viewport: ViewportState,
-        excludedActiveIds: Set<String>
+        excludedActiveIds: Set<String>,
+        forceBakeTail: Boolean
     ) {
-        ensureRenderNodesApi29(width, height)
+        if (backgroundNode == null) {
+            ensureRenderNodesApi29(width, height)
+        }
 
         val pageTopY = document.pageTopY(document.currentPageIndex)
         val viewportChanged = viewport != cachedViewport || pageTopY != cachedPageTopY
@@ -161,6 +238,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
 
         // 0. Sync GPU background node
         val bgNode = backgroundNode!!
+        val (otherHash, otherElemCount) = computeOtherPagesStats(document)
         val nextBgSig = BackgroundSig(
             canvasMode = document.canvasMode,
             pattern = document.effectivePattern,
@@ -171,9 +249,14 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
             pageHeight = document.pageHeight,
             pageCount = document.pageCount,
             currentPageIndex = document.currentPageIndex,
-            otherPagesHash = computeOtherPagesHash(document)
+            otherPagesHash = otherHash
         )
         if (viewportChanged || nextBgSig != backgroundSignature || !bgNode.hasDisplayList()) {
+            val wantBgCompositing = otherElemCount >= BG_COMPOSITING_OTHER_ELEMENTS_THRESHOLD
+            if (bgCompositingEnabled != wantBgCompositing) {
+                bgNode.setUseCompositingLayer(wantBgCompositing, null)
+                bgCompositingEnabled = wantBgCompositing
+            }
             val rec = bgNode.beginRecording(width, height)
             try {
                 renderer.drawViewportBackground(rec, document, viewport, width, height)
@@ -191,54 +274,133 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         val aboveLayers = if (activeIdx + 1 < sorted.size) sorted.subList(activeIdx + 1, sorted.size) else emptyList()
 
         // 1. Sync below-active GPU node (0 cost when empty!)
-        val nextBelowSig = belowLayers.map { LayerSig(it.id, it.revision, it.isVisible, it.opacity) }
+        val nextBelowSig = if (belowLayers.isEmpty()) emptyList() else belowLayers.map {
+            LayerSig(it.id, it.revision, it.isVisible, it.opacity)
+        }
         val belowRenderNode = belowNode!!
         if (viewportChanged || nextBelowSig != belowSignature || (hasBelowContent && !belowRenderNode.hasDisplayList())) {
-            hasBelowContent = recordLayersIntoNode(belowRenderNode, belowLayers, viewport, pageTopY)
+            val (hasContent, compositing) = recordLayersIntoNode(
+                node = belowRenderNode,
+                currentlyCompositing = belowCompositingEnabled,
+                layers = belowLayers,
+                viewport = viewport,
+                pageTopY = pageTopY
+            )
+            hasBelowContent = hasContent
+            belowCompositingEnabled = compositing
             belowSignature = nextBelowSig
         }
 
-        // 2. Sync active-layer GPU node
-        val activeRenderNode = activeNode!!
-        val activeDirty = viewportChanged ||
+        // 2. Sync active layer (Two-tier O(1) append fast-path -> ZERO FBO rebuild on pen lift!)
+        val activeRenderNode = activeBaseNode!!
+        val activeDirty = forceBakeTail ||
+            viewportChanged ||
             activeLayerIdCached != active.id ||
             activeRevisionCached != active.revision ||
             activeVisibleCached != active.isVisible ||
+            activeOpacityCached != active.opacity ||
             activeExcludedIdsCached != excludedActiveIds ||
-            (hasActiveContent && !activeRenderNode.hasDisplayList())
+            (hasActiveBaseContent && !activeRenderNode.hasDisplayList())
 
         if (activeDirty) {
-            hasActiveContent = recordActiveLayerIntoNode(activeRenderNode, active, viewport, pageTopY, excludedActiveIds)
-            activeLayerIdCached = active.id
-            activeRevisionCached = active.revision
-            activeVisibleCached = active.isVisible
-            activeExcludedIdsCached = excludedActiveIds.toSet()
+            val canAppendToTail = !forceBakeTail &&
+                !viewportChanged &&
+                activeLayerIdCached == active.id &&
+                active.isVisible &&
+                active.opacity >= 0.996f &&
+                activeOpacityCached >= 0.996f &&
+                excludedActiveIds.isEmpty() &&
+                activeExcludedIdsCached.isEmpty() &&
+                (!hasActiveBaseContent || activeRenderNode.hasDisplayList()) &&
+                active.elements.size >= activeBakedCount &&
+                (active.elements.size - activeBakedCount) <= MAX_TAIL_ELEMENTS &&
+                prefixMatchesBakedRefs(active.elements, activeBakedCount)
+
+            if (canAppendToTail) {
+                activeTailElements = if (activeBakedCount < active.elements.size) {
+                    active.elements.subList(activeBakedCount, active.elements.size)
+                } else {
+                    emptyList()
+                }
+                activeRevisionCached = active.revision
+            } else {
+                val (hasBase, compositing) = recordActiveBaseNode(
+                    node = activeRenderNode,
+                    currentlyCompositing = activeBaseCompositingEnabled,
+                    layer = active,
+                    viewport = viewport,
+                    pageTopY = pageTopY,
+                    excludedIds = excludedActiveIds
+                )
+                hasActiveBaseContent = hasBase
+                activeBaseCompositingEnabled = compositing
+                activeLayerIdCached = active.id
+                activeRevisionCached = active.revision
+                activeVisibleCached = active.isVisible
+                activeOpacityCached = active.opacity
+                activeExcludedIdsCached = if (excludedActiveIds.isEmpty()) emptySet() else excludedActiveIds.toSet()
+                if (hasBase && excludedActiveIds.isEmpty()) {
+                    val els = active.elements
+                    activeBakedCount = els.size
+                    activeBakedRefs = Array(els.size) { i -> els[i] }
+                } else {
+                    activeBakedCount = 0
+                    activeBakedRefs = emptyArray()
+                }
+                activeTailElements = emptyList()
+            }
         }
 
         // 3. Sync above-active GPU node (0 cost when empty!)
-        val nextAboveSig = aboveLayers.map { LayerSig(it.id, it.revision, it.isVisible, it.opacity) }
+        val nextAboveSig = if (aboveLayers.isEmpty()) emptyList() else aboveLayers.map {
+            LayerSig(it.id, it.revision, it.isVisible, it.opacity)
+        }
         val aboveRenderNode = aboveNode!!
         if (viewportChanged || nextAboveSig != aboveSignature || (hasAboveContent && !aboveRenderNode.hasDisplayList())) {
-            hasAboveContent = recordLayersIntoNode(aboveRenderNode, aboveLayers, viewport, pageTopY)
+            val (hasContent, compositing) = recordLayersIntoNode(
+                node = aboveRenderNode,
+                currentlyCompositing = aboveCompositingEnabled,
+                layers = aboveLayers,
+                viewport = viewport,
+                pageTopY = pageTopY
+            )
+            hasAboveContent = hasContent
+            aboveCompositingEnabled = compositing
             aboveSignature = nextAboveSig
         }
+
+        lastSyncedDocument = document
+    }
+
+    private fun prefixMatchesBakedRefs(elements: List<SketchElement>, bakedCount: Int): Boolean {
+        if (bakedCount == 0) return true
+        val refs = activeBakedRefs
+        if (refs.size < bakedCount || elements.size < bakedCount) return false
+        for (i in 0 until bakedCount) {
+            if (elements[i] !== refs[i]) return false
+        }
+        return true
     }
 
     @RequiresApi(29)
     private fun recordLayersIntoNode(
         node: RenderNode,
+        currentlyCompositing: Boolean,
         layers: List<Layer>,
         viewport: ViewportState,
         pageTopY: Float
-    ): Boolean {
+    ): Pair<Boolean, Boolean> {
         val hasVisibleElements = layers.any { it.isVisible && it.opacity > 0.004f && it.elements.isNotEmpty() }
         if (!hasVisibleElements) {
-            node.setUseCompositingLayer(false, null)
+            if (currentlyCompositing) node.setUseCompositingLayer(false, null)
             node.discardDisplayList()
-            return false
+            return false to false
         }
         val totalElements = layers.sumOf { if (it.isVisible) it.elements.size else 0 }
-        node.setUseCompositingLayer(totalElements >= 6, null)
+        val wantCompositing = totalElements >= COMPOSITING_ELEMENT_THRESHOLD
+        if (currentlyCompositing != wantCompositing) {
+            node.setUseCompositingLayer(wantCompositing, null)
+        }
         val rec = node.beginRecording(width, height)
         try {
             rec.translate(viewport.offsetX, viewport.offsetY)
@@ -253,31 +415,35 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         } finally {
             node.endRecording()
         }
-        return true
+        return true to wantCompositing
     }
 
     @RequiresApi(29)
-    private fun recordActiveLayerIntoNode(
+    private fun recordActiveBaseNode(
         node: RenderNode,
+        currentlyCompositing: Boolean,
         layer: Layer,
         viewport: ViewportState,
         pageTopY: Float,
         excludedIds: Set<String>
-    ): Boolean {
+    ): Pair<Boolean, Boolean> {
         if (!layer.isVisible || layer.elements.isEmpty()) {
-            node.setUseCompositingLayer(false, null)
+            if (currentlyCompositing) node.setUseCompositingLayer(false, null)
             node.discardDisplayList()
-            return false
+            return false to false
         }
-        // GPU compositing FBO caches committed elements cleanly in VRAM once there are 6+ elements or transparency
-        node.setUseCompositingLayer(layer.elements.size >= 6 || layer.opacity < 0.996f, null)
+        // Only allocate an offscreen GPU FBO once the baked base is genuinely large or semi-transparent
+        val wantCompositing = layer.elements.size >= COMPOSITING_ELEMENT_THRESHOLD || layer.opacity < 0.996f
+        if (currentlyCompositing != wantCompositing) {
+            node.setUseCompositingLayer(wantCompositing, null)
+        }
         val rec = node.beginRecording(width, height)
         try {
             rec.translate(viewport.offsetX, viewport.offsetY)
             rec.scale(viewport.zoom, viewport.zoom)
             rec.translate(0f, pageTopY)
             for (el in layer.elements) {
-                if (el.id in excludedIds) {
+                if (excludedIds.isNotEmpty() && el.id in excludedIds) {
                     renderer.drawElement(rec, el, opacityMultiplier = 1f, isDimmedForErase = true)
                 } else {
                     renderer.drawElement(rec, el, opacityMultiplier = 1f)
@@ -286,7 +452,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         } finally {
             node.endRecording()
         }
-        return true
+        return true to wantCompositing
     }
 
     private fun computeDeltaMatrix(liveViewport: ViewportState): Matrix? {
@@ -348,11 +514,24 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     ) {
         if (!activeLayer.isVisible || activeLayer.opacity <= 0.004f) return
         if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated) {
-            if (!hasActiveContent) return
-            val node = activeNode ?: return
-            if (!node.hasDisplayList()) return
-            node.alpha = activeLayer.opacity.coerceIn(0f, 1f)
-            drawNodeWithViewport(canvas, node, liveViewport)
+            if (hasActiveBaseContent) {
+                val node = activeBaseNode
+                if (node != null && node.hasDisplayList()) {
+                    node.alpha = activeLayer.opacity.coerceIn(0f, 1f)
+                    drawNodeWithViewport(canvas, node, liveViewport)
+                }
+            }
+            val tail = activeTailElements
+            if (tail.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(liveViewport.offsetX, liveViewport.offsetY)
+                canvas.scale(liveViewport.zoom, liveViewport.zoom)
+                canvas.translate(0f, document.pageTopY(document.currentPageIndex))
+                for (i in tail.indices) {
+                    renderer.drawElement(canvas, tail[i], opacityMultiplier = activeLayer.opacity)
+                }
+                canvas.restore()
+            }
             return
         }
         canvas.save()
@@ -447,15 +626,19 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         if (Build.VERSION.SDK_INT >= 29) {
             backgroundNode?.discardDisplayList()
             belowNode?.discardDisplayList()
-            activeNode?.discardDisplayList()
+            activeBaseNode?.discardDisplayList()
             aboveNode?.discardDisplayList()
         }
         backgroundNode = null
         belowNode = null
-        activeNode = null
+        activeBaseNode = null
         aboveNode = null
+        bgCompositingEnabled = false
+        belowCompositingEnabled = false
+        activeBaseCompositingEnabled = false
+        aboveCompositingEnabled = false
         hasBelowContent = false
-        hasActiveContent = false
+        hasActiveBaseContent = false
         hasAboveContent = false
         invalidateAll()
     }

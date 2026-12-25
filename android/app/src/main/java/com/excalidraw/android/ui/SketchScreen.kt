@@ -125,6 +125,8 @@ import com.excalidraw.android.viewmodel.PendingImageImport
 import com.excalidraw.android.viewmodel.PendingTextRequest
 import com.excalidraw.android.viewmodel.SketchUiState
 import com.excalidraw.android.viewmodel.SketchViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 
 data class FileMenuActions(
@@ -146,48 +148,170 @@ data class FileMenuActions(
     val onResetZoom: () -> Unit
 )
 
+private data class TopBarUiSlice(
+    val canUndo: Boolean,
+    val canRedo: Boolean,
+    val isPageMode: Boolean,
+    val currentPageIndex: Int,
+    val pageCount: Int,
+    val hasUpdateBadge: Boolean
+)
+
+private data class BottomDockUiSlice(
+    val activeTool: ToolType,
+    val isStylusSideButtonEraser: Boolean,
+    val strokeColor: Int,
+    val strokeWidth: Float,
+    val layerCount: Int
+)
+
+private data class OverlayAlertSlice(
+    val isStylusSideButtonEraser: Boolean,
+    val activeLayerLocked: Boolean,
+    val activeLayerVisible: Boolean,
+    val activeLayerName: String,
+    val selectedElementId: String?
+)
+
 @Composable
 fun SketchScreen(
     viewModel: SketchViewModel,
     fileActions: FileMenuActions
 ) {
-    val uiState by viewModel.uiState.collectAsState()
     var showLayersSheet by remember { mutableStateOf(false) }
     var showStylePanel by remember { mutableStateOf(false) }
     var showFileMenu by remember { mutableStateOf(false) }
     var showPageSizeDialog by remember { mutableStateOf(false) }
     var canvasViewRef by remember { mutableStateOf<SketchCanvasView?>(null) }
 
-    val snackbarHostState = remember { SnackbarHostState() }
+    val isImmersiveMode by remember(viewModel) {
+        viewModel.uiState.map { it.isImmersiveMode }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.uiState.value.isImmersiveMode)
+
+    val topBarSlice by remember(viewModel) {
+        viewModel.uiState.map { st ->
+            TopBarUiSlice(
+                canUndo = st.canUndo,
+                canRedo = st.canRedo,
+                isPageMode = st.document.canvasMode == CanvasMode.PAGE,
+                currentPageIndex = st.document.currentPageIndex,
+                pageCount = st.document.pageCount,
+                hasUpdateBadge = st.updateState is UpdateUiState.Available ||
+                    st.updateState is UpdateUiState.ReadyToInstall
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.uiState.value.let { st ->
+            TopBarUiSlice(
+                canUndo = st.canUndo,
+                canRedo = st.canRedo,
+                isPageMode = st.document.canvasMode == CanvasMode.PAGE,
+                currentPageIndex = st.document.currentPageIndex,
+                pageCount = st.document.pageCount,
+                hasUpdateBadge = st.updateState is UpdateUiState.Available ||
+                    st.updateState is UpdateUiState.ReadyToInstall
+            )
+        }
+    )
+
+    val bottomDockSlice by remember(viewModel) {
+        viewModel.uiState.map { st ->
+            BottomDockUiSlice(
+                activeTool = st.activeTool,
+                isStylusSideButtonEraser = st.isStylusSideButtonEraser,
+                strokeColor = st.strokeColor,
+                strokeWidth = st.strokeWidth,
+                layerCount = st.document.layers.size
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.uiState.value.let { st ->
+            BottomDockUiSlice(
+                activeTool = st.activeTool,
+                isStylusSideButtonEraser = st.isStylusSideButtonEraser,
+                strokeColor = st.strokeColor,
+                strokeWidth = st.strokeWidth,
+                layerCount = st.document.layers.size
+            )
+        }
+    )
+
+    val overlayAlertSlice by remember(viewModel) {
+        viewModel.uiState.map { st ->
+            val active = st.document.activeLayer
+            OverlayAlertSlice(
+                isStylusSideButtonEraser = st.isStylusSideButtonEraser,
+                activeLayerLocked = active.isLocked,
+                activeLayerVisible = active.isVisible,
+                activeLayerName = active.name,
+                selectedElementId = st.selectedElementId
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.uiState.value.let { st ->
+            val active = st.document.activeLayer
+            OverlayAlertSlice(
+                isStylusSideButtonEraser = st.isStylusSideButtonEraser,
+                activeLayerLocked = active.isLocked,
+                activeLayerVisible = active.isVisible,
+                activeLayerName = active.name,
+                selectedElementId = st.selectedElementId
+            )
+        }
+    )
+
+    val pendingTextRequest by remember(viewModel) {
+        viewModel.uiState.map { it.pendingTextRequest }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.uiState.value.pendingTextRequest)
+
+    val pendingImageImport by remember(viewModel) {
+        viewModel.uiState.map { it.pendingImageImport }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.uiState.value.pendingImageImport)
+
+    // Push ViewModel updates directly into SketchCanvasView without triggering ANY Compose recomposition!
+    LaunchedEffect(viewModel, canvasViewRef) {
+        val view = canvasViewRef ?: return@LaunchedEffect
+        viewModel.uiState.collect { st ->
+            view.updateState(
+                document = st.document,
+                tool = st.activeTool,
+                gestureSettings = st.gestureSettings,
+                strokeColor = st.strokeColor,
+                fillColor = st.fillColor,
+                fillStyle = st.fillStyle,
+                strokeWidth = st.strokeWidth,
+                strokeStyle = st.strokeStyle,
+                roughness = st.roughness,
+                selectedElementId = st.selectedElementId,
+                viewport = st.viewport
+            )
+        }
+    }
 
     // System back button auto-saves and returns cleanly to the outer Projects Menu
     BackHandler {
         if (showStylePanel) {
             showStylePanel = false
-        } else if (uiState.isImmersiveMode) {
+        } else if (isImmersiveMode) {
             viewModel.toggleImmersiveMode()
         } else {
             fileActions.onBackToProjects()
         }
     }
 
-    LaunchedEffect(uiState.statusMessage) {
-        if (uiState.statusMessage != null) {
-            viewModel.clearMessage()
+    val resetViewHandler = remember(viewModel) {
+        {
+            val targetVp = if (viewModel.uiState.value.document.canvasMode == CanvasMode.PAGE) {
+                canvasViewRef?.computeFitPageViewport() ?: ViewportState()
+            } else {
+                ViewportState()
+            }
+            viewModel.resetViewport(targetVp)
         }
-    }
-
-    val resetViewHandler = {
-        val targetVp = if (uiState.document.canvasMode == CanvasMode.PAGE) {
-            canvasViewRef?.computeFitPageViewport() ?: ViewportState()
-        } else {
-            ViewportState()
-        }
-        viewModel.resetViewport(targetVp)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Full-bleed native S Pen Canvas View
+        // 1. Full-bleed native S Pen Canvas View (never recomposed on stroke commits or scroll!)
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -212,30 +336,28 @@ fun SketchScreen(
                         }
                     }
                     onActivePageChanged = { pageIdx -> viewModel.goToPage(pageIdx) }
+                    val st = viewModel.uiState.value
+                    updateState(
+                        document = st.document,
+                        tool = st.activeTool,
+                        gestureSettings = st.gestureSettings,
+                        strokeColor = st.strokeColor,
+                        fillColor = st.fillColor,
+                        fillStyle = st.fillStyle,
+                        strokeWidth = st.strokeWidth,
+                        strokeStyle = st.strokeStyle,
+                        roughness = st.roughness,
+                        selectedElementId = st.selectedElementId,
+                        viewport = st.viewport
+                    )
                     canvasViewRef = this
                 }
-            },
-            update = { view ->
-                canvasViewRef = view
-                view.updateState(
-                    document = uiState.document,
-                    tool = uiState.activeTool,
-                    gestureSettings = uiState.gestureSettings,
-                    strokeColor = uiState.strokeColor,
-                    fillColor = uiState.fillColor,
-                    fillStyle = uiState.fillStyle,
-                    strokeWidth = uiState.strokeWidth,
-                    strokeStyle = uiState.strokeStyle,
-                    roughness = uiState.roughness,
-                    selectedElementId = uiState.selectedElementId,
-                    viewport = uiState.viewport
-                )
             }
         )
 
-        // 2. Clean Floating Top Bar (Dark Mode fixed with explicit contentColor; S Pen pill removed; Page pill in Page Mode)
+        // 2. Clean Floating Top Bar (zero shadowElevation overdraw over animated Canvas)
         AnimatedVisibility(
-            visible = !uiState.isImmersiveMode,
+            visible = !isImmersiveMode,
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it },
             modifier = Modifier
@@ -245,29 +367,30 @@ fun SketchScreen(
                 .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             CompactTopBar(
-                canUndo = uiState.canUndo,
-                canRedo = uiState.canRedo,
-                isPageMode = uiState.document.canvasMode == CanvasMode.PAGE,
-                currentPageIndex = uiState.document.currentPageIndex,
-                pageCount = uiState.document.pageCount,
-                hasUpdateBadge = uiState.updateState is UpdateUiState.Available ||
-                    uiState.updateState is UpdateUiState.ReadyToInstall,
+                canUndo = topBarSlice.canUndo,
+                canRedo = topBarSlice.canRedo,
+                isPageMode = topBarSlice.isPageMode,
+                currentPageIndex = topBarSlice.currentPageIndex,
+                pageCount = topBarSlice.pageCount,
+                hasUpdateBadge = topBarSlice.hasUpdateBadge,
                 onBackToProjects = fileActions.onBackToProjects,
                 onOpenFileMenu = { showFileMenu = true },
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
                 onPrevPage = {
-                    val target = (uiState.document.currentPageIndex - 1).coerceAtLeast(0)
+                    val doc = viewModel.uiState.value.document
+                    val target = (doc.currentPageIndex - 1).coerceAtLeast(0)
                     viewModel.prevPage()
                     canvasViewRef?.computeViewportForPage(target)?.let { viewModel.updateViewport(it) }
                 },
                 onNextPage = {
-                    val target = (uiState.document.currentPageIndex + 1).coerceAtMost(uiState.document.pageCount - 1)
+                    val doc = viewModel.uiState.value.document
+                    val target = (doc.currentPageIndex + 1).coerceAtMost(doc.pageCount - 1)
                     viewModel.nextPage()
                     canvasViewRef?.computeViewportForPage(target)?.let { viewModel.updateViewport(it) }
                 },
                 onAddPage = {
-                    val newIdx = uiState.document.pageCount
+                    val newIdx = viewModel.uiState.value.document.pageCount
                     viewModel.addPage()
                     canvasViewRef?.computeViewportForPage(newIdx)?.let { viewModel.updateViewport(it) }
                 },
@@ -280,7 +403,7 @@ fun SketchScreen(
 
         // Distraction-free Zen Drawing Mode: hide ALL UI, show ONLY Pen <-> Eraser toggle + subtle Exit button
         AnimatedVisibility(
-            visible = uiState.isImmersiveMode,
+            visible = isImmersiveMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -290,10 +413,10 @@ fun SketchScreen(
             Surface(
                 onClick = { viewModel.toggleImmersiveMode() },
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 2.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shadowElevation = 0.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FullscreenExit,
@@ -307,7 +430,7 @@ fun SketchScreen(
         }
 
         AnimatedVisibility(
-            visible = uiState.isImmersiveMode,
+            visible = isImmersiveMode,
             enter = fadeIn() + slideInVertically { it },
             exit = fadeOut() + slideOutVertically { it },
             modifier = Modifier
@@ -316,9 +439,9 @@ fun SketchScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 5.dp,
+                shadowElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
@@ -326,7 +449,7 @@ fun SketchScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val activeZenTool = if (uiState.isStylusSideButtonEraser) ToolType.ERASER else uiState.activeTool
+                    val activeZenTool = if (bottomDockSlice.isStylusSideButtonEraser) ToolType.ERASER else bottomDockSlice.activeTool
 
                     ToolButton(
                         selected = activeZenTool == ToolType.PEN,
@@ -348,30 +471,29 @@ fun SketchScreen(
         }
 
         // Subtle live indicator ONLY when S Pen side-button Eraser is actively held or active layer is locked/hidden
-        val activeLayer = uiState.document.activeLayer
         val topStatusAlert: String? = when {
-            uiState.isStylusSideButtonEraser -> "Eraser (Nút S Pen)"
-            activeLayer.isLocked -> "${activeLayer.name} đang khóa"
-            !activeLayer.isVisible -> "${activeLayer.name} đang ẩn"
+            overlayAlertSlice.isStylusSideButtonEraser -> "Eraser (Nút S Pen)"
+            overlayAlertSlice.activeLayerLocked -> "${overlayAlertSlice.activeLayerName} đang khóa"
+            !overlayAlertSlice.activeLayerVisible -> "${overlayAlertSlice.activeLayerName} đang ẩn"
             else -> null
         }
-        if (!uiState.isImmersiveMode && topStatusAlert != null) {
+        if (!isImmersiveMode && topStatusAlert != null) {
             Surface(
-                onClick = { if (!uiState.isStylusSideButtonEraser) showLayersSheet = true },
+                onClick = { if (!overlayAlertSlice.isStylusSideButtonEraser) showLayersSheet = true },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 56.dp),
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.error.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.94f),
                 contentColor = Color.White,
-                shadowElevation = 3.dp
+                shadowElevation = 0.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!uiState.isStylusSideButtonEraser) {
+                    if (!overlayAlertSlice.isStylusSideButtonEraser) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = null,
@@ -386,7 +508,7 @@ fun SketchScreen(
         }
 
         // Selected element quick delete pill
-        if (!uiState.isImmersiveMode && uiState.selectedElementId != null) {
+        if (!isImmersiveMode && overlayAlertSlice.selectedElementId != null) {
             Surface(
                 onClick = { viewModel.deleteSelectedElement() },
                 modifier = Modifier
@@ -396,7 +518,7 @@ fun SketchScreen(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.error,
                 contentColor = Color.White,
-                shadowElevation = 4.dp
+                shadowElevation = 0.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -411,7 +533,7 @@ fun SketchScreen(
 
         // 3. Bottom Area: Floating Layers button (above right of dock) + Style Popover + Bottom Tool Dock
         AnimatedVisibility(
-            visible = !uiState.isImmersiveMode,
+            visible = !isImmersiveMode,
             enter = fadeIn() + slideInVertically { it },
             exit = fadeOut() + slideOutVertically { it },
             modifier = Modifier
@@ -424,7 +546,6 @@ fun SketchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Floating Layers button above bottom tool dock (no bottom handwriting popup!)
                 if (!showStylePanel) {
                     Row(
                         modifier = Modifier
@@ -437,9 +558,9 @@ fun SketchScreen(
                         Surface(
                             onClick = { showLayersSheet = true },
                             shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            shadowElevation = 4.dp,
+                            shadowElevation = 0.dp,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Row(
@@ -454,7 +575,7 @@ fun SketchScreen(
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = "${uiState.document.layers.size}",
+                                    text = "${bottomDockSlice.layerCount}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -469,8 +590,9 @@ fun SketchScreen(
                     enter = fadeIn() + slideInVertically { it / 2 },
                     exit = fadeOut() + slideOutVertically { it / 2 }
                 ) {
+                    val styleUiState by viewModel.uiState.collectAsState()
                     CompactStylePanel(
-                        uiState = uiState,
+                        uiState = styleUiState,
                         onStrokeColor = { viewModel.setStrokeColor(it) },
                         onFillColor = { viewModel.setFillColor(it) },
                         onFillStyle = { viewModel.setFillStyle(it) },
@@ -492,9 +614,9 @@ fun SketchScreen(
                 Spacer(Modifier.height(4.dp))
 
                 CompactBottomToolDock(
-                    activeTool = if (uiState.isStylusSideButtonEraser) ToolType.ERASER else uiState.activeTool,
-                    strokeColor = uiState.strokeColor,
-                    strokeWidth = uiState.strokeWidth,
+                    activeTool = if (bottomDockSlice.isStylusSideButtonEraser) ToolType.ERASER else bottomDockSlice.activeTool,
+                    strokeColor = bottomDockSlice.strokeColor,
+                    strokeWidth = bottomDockSlice.strokeWidth,
                     isStyleOpen = showStylePanel,
                     onSelectTool = { tool -> viewModel.selectTool(tool) },
                     onToggleStyle = { showStylePanel = !showStylePanel }
@@ -505,8 +627,9 @@ fun SketchScreen(
 
     // 4. Slide-out Layer Panel Sheet
     if (showLayersSheet) {
+        val layersUiState by viewModel.uiState.collectAsState()
         LayerPanelSheet(
-            document = uiState.document,
+            document = layersUiState.document,
             renderThumbnail = { layer: Layer ->
                 canvasViewRef?.cacheManager?.renderLayerThumbnail(layer, 72)
                     ?: Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
@@ -528,8 +651,9 @@ fun SketchScreen(
 
     // 5. File & Export Sheet
     if (showFileMenu) {
+        val fileUiState by viewModel.uiState.collectAsState()
         FileExportBottomSheet(
-            uiState = uiState,
+            uiState = fileUiState,
             onDismiss = { showFileMenu = false },
             onSelectCanvasMode = { viewModel.setCanvasMode(it) },
             onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
@@ -544,9 +668,10 @@ fun SketchScreen(
 
     // 5b. Page Width & Height customization dialog
     if (showPageSizeDialog) {
+        val pageSizeDoc = viewModel.uiState.value.document
         PageSizeDialog(
-            currentWidth = uiState.document.pageWidth,
-            currentHeight = uiState.document.pageHeight,
+            currentWidth = pageSizeDoc.pageWidth,
+            currentHeight = pageSizeDoc.pageHeight,
             onDismiss = { showPageSizeDialog = false },
             onConfirm = { newW, newH ->
                 showPageSizeDialog = false
@@ -556,7 +681,7 @@ fun SketchScreen(
     }
 
     // 6. Text input dialog
-    uiState.pendingTextRequest?.let { req ->
+    pendingTextRequest?.let { req ->
         TextElementDialog(
             request = req,
             onDismiss = { viewModel.dismissTextInput() },
@@ -569,11 +694,12 @@ fun SketchScreen(
     }
 
     // 7. Insert Image options dialog
-    uiState.pendingImageImport?.let { pending ->
+    pendingImageImport?.let { pending ->
+        val activeLayer = viewModel.uiState.value.document.activeLayer
         InsertImageOptionsDialog(
             pending = pending,
-            activeLayerName = uiState.document.activeLayer.name,
-            activeLayerLocked = uiState.document.activeLayer.isLocked,
+            activeLayerName = activeLayer.name,
+            activeLayerLocked = activeLayer.isLocked,
             onDismiss = { viewModel.dismissImageImport() },
             onConfirm = { createNewLayer, opacity ->
                 val (cx, cy) = canvasViewRef?.getWorldCenter() ?: (412f to 580f)
@@ -616,9 +742,9 @@ private fun CompactTopBar(
         // Left pill: Back to Projects + Menu + Undo + Redo
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = iconColor,
-            shadowElevation = 3.dp,
+            shadowElevation = 0.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Row(
@@ -686,9 +812,9 @@ private fun CompactTopBar(
             val total = pageCount
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 contentColor = iconColor,
-                shadowElevation = 3.dp,
+                shadowElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
@@ -744,9 +870,9 @@ private fun CompactTopBar(
         // Right pill: Fullscreen only (Layers moved to bottom-right thumb zone!)
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = iconColor,
-            shadowElevation = 3.dp,
+            shadowElevation = 0.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             IconButton(onClick = onToggleImmersive, modifier = Modifier.size(38.dp)) {
@@ -774,7 +900,7 @@ private fun CompactBottomToolDock(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = 5.dp,
+        shadowElevation = 0.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(

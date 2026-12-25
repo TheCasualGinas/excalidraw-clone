@@ -135,6 +135,13 @@ class SketchCanvasView(
         }
     }
 
+    /** Quietly bakes recent tail strokes into the GPU base RenderNode once the user pauses writing. */
+    private val idleTailFlushRunnable = Runnable {
+        if (interaction == Interaction.NONE && pendingCommittedElement == null) {
+            cacheManager.flushActiveTailIfIdle(document, viewport, pendingEraseIds)
+        }
+    }
+
     private var lastEraseWorldX = 0f
     private var lastEraseWorldY = 0f
     private val pendingEraseIds = LinkedHashSet<String>()
@@ -248,7 +255,7 @@ class SketchCanvasView(
         val openedInfiniteImageDoc = document.canvasMode == CanvasMode.INFINITE &&
             this.document.id != document.id &&
             document.sortedLayers.firstOrNull()?.elements?.firstOrNull() is SketchElement.Image
-        val docChanged = this.document != document
+        val docChanged = this.document !== document
         val vpChanged = this.viewport != viewport && interaction != Interaction.PAN_ZOOM
         val visualPropsChanged = this.activeTool != tool ||
             this.strokeColor != strokeColor ||
@@ -286,6 +293,10 @@ class SketchCanvasView(
                 excludedActiveIds = pendingEraseIds,
                 deferForViewportGesture = interaction == Interaction.PAN_ZOOM
             )
+            if (interaction == Interaction.NONE && cacheManager.pendingTailCount >= 12) {
+                removeCallbacks(idleTailFlushRunnable)
+                postDelayed(idleTailFlushRunnable, 850L)
+            }
         }
         if (needsSync || visualPropsChanged) {
             invalidate()
@@ -308,6 +319,7 @@ class SketchCanvasView(
     override fun onDetachedFromWindow() {
         removeCallbacks(quickShapeSnapRunnable)
         removeCallbacks(quickShapeRegularizeRunnable)
+        removeCallbacks(idleTailFlushRunnable)
         super.onDetachedFromWindow()
         cacheManager.recycleBitmaps()
     }
@@ -346,7 +358,7 @@ class SketchCanvasView(
                     val dy = abs(event.y - hoverScreenY)
                     val wasVisible = hoverVisible
                     hoverVisible = true
-                    if (!wasVisible || dx >= 2f || dy >= 2f) {
+                    if (!wasVisible || dx >= 3f || dy >= 3f) {
                         hoverScreenX = event.x
                         hoverScreenY = event.y
                         invalidate()
@@ -372,10 +384,17 @@ class SketchCanvasView(
         val isStylus = primaryToolType == MotionEvent.TOOL_TYPE_STYLUS ||
             primaryToolType == MotionEvent.TOOL_TYPE_ERASER
 
+        if (action == MotionEvent.ACTION_DOWN) {
+            removeCallbacks(idleTailFlushRunnable)
+        }
+
         if (isStylus) {
             lastStylusTimestampMs = SystemClock.uptimeMillis()
             hoverVisible = false
             resetMultiTouchTap()
+            if (action == MotionEvent.ACTION_DOWN) {
+                requestUnbufferedDispatch(event)
+            }
         }
 
         // ==================== Multi-finger (2+ fingers) Pinch/Pan & 2/3-Finger Tap ====================

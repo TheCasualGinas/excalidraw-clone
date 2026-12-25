@@ -23,6 +23,8 @@ class AppSPenShellUserService : IAppSPenShellService.Stub {
     private val watching = AtomicBoolean(false)
     @Volatile private var watchProcess: Process? = null
     @Volatile private var watchThread: Thread? = null
+    @Volatile private var cachedTargetPath: String? = null
+    @Volatile private var hasDiscoveredPath: Boolean = false
 
     override fun destroy() {
         stopWatching()
@@ -33,7 +35,14 @@ class AppSPenShellUserService : IAppSPenShellService.Stub {
         stopWatching()
         if (callback == null) return "ERROR: callback null"
 
-        val targetPath = discoverPenEventDevice()
+        val targetPath = if (hasDiscoveredPath) {
+            cachedTargetPath
+        } else {
+            discoverPenEventDevice().also {
+                cachedTargetPath = it
+                hasDiscoveredPath = true
+            }
+        }
         val cmd = if (targetPath != null) {
             arrayOf("getevent", "-l", targetPath)
         } else {
@@ -52,6 +61,8 @@ class AppSPenShellUserService : IAppSPenShellService.Stub {
                 BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                     while (watching.get()) {
                         val line = reader.readLine() ?: break
+                        // Fast-reject 240Hz EV_ABS / SYN_REPORT lines with zero allocations
+                        if (!line.contains("EV_SW")) continue
                         val parsed = parseSwitchLine(line)
                         if (parsed != null) {
                             try {

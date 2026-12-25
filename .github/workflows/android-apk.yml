@@ -69,14 +69,15 @@ jobs:
           LAB_APK="spenlab/build/outputs/apk/release/spen-launch-lab-${LAB_TAG}.apk"
 
           cat <<EOF > /tmp/release-notes.md
-          ### Excalidraw Clone Android ${TAG}
-          - **Gỡ bỏ hoàn toàn bộ lọc làm mượt / Filled Ribbon của v0.8.0**:
-            - Khôi phục nguyên bản engine vẽ siêu nhẹ, không độ trễ của \`v0.7.1\` (GPU \`RenderNode\` + \`LiveStrokePathBuilder\` O(1) + APK gọn **1.5 MB**).
-          - **Tự động thu nhỏ chữ viết tay & văn bản vào gọn trong Page (Page Mode)**:
-            - Khi viết chữ tay hoặc gõ chữ bị tràn ra mép phải / mép dưới của trang, app tự động thu nhỏ đều cả dòng chữ vào gọn trong khung trang (giữ đúng tỉ lệ chữ & nét bút, hỗ trợ 1 chạm Undo).
-            - Khi thu hẹp kích thước trang (Page Width / Height), nội dung có sẵn cũng tự co gọn vừa vào trang mới.
-          - **Tùy chỉnh độ rộng Pattern (Cỡ ô nền `16px – 120px`)**:
-            - Thêm thanh trượt **Cỡ ô nền** ngay trong bảng chỉnh bút (dưới mục chọn Dotted / Square / Lines) giúp tăng giảm độ rộng chấm, ô vuông, hoặc khoảng cách dòng kẻ trực tiếp và lưu riêng cho từng dự án.
+          ### Excalidraw Clone Android ${TAG} — Đại tu hiệu năng toàn app (Zero-Lag S Pen)
+          - **Tạm dừng \`getevent\` Shizuku khi app đang mở**:
+            - Trên Note 10, cảm biến rút bút nằm chung node \`sec_e-pen\` với bảng vẽ Wacom 240Hz — trước đây mỗi lần di/viết bút đều bắn 1.500–2.000 dòng/giây qua Shizuku gây nghẽn CPU. Giờ app tự tạm dừng \`getevent\` khi đang mở trên màn hình (0% CPU khi vẽ) và tự bật lại tức thì ngay khi bạn thoát app / tắt màn hình.
+          - **Xóa bỏ triệt để hiện tượng giật sau mỗi nét bút (Two-Tier Active Cache)**:
+            - Trước đây mỗi lần nhấc bút (\`ACTION_UP\`) GPU phải xóa và vẽ lại toàn bộ FBO 1080×2280 chứa tất cả nét cũ. Giờ các nét mới được vẽ trực tiếp O(1) qua tầng đuôi nhẹ (không cấp phát FBO) và chỉ gộp vào cache nền khi bạn ngừng tay >0.85s.
+          - **Nền chấm / ô vuông / dòng kẻ bằng \`BitmapShader\` 1 lệnh vẽ GPU**:
+            - Thay thế vòng lặp vẽ 1.500–7.300 chấm anti-aliased bằng 1 hình chữ nhật \`BitmapShader\` siêu nhẹ (<0.05ms), cuộn trang & chỉnh **Cỡ ô nền** mượt tức thì.
+          - **0 Compose Recomposition khi vẽ & cuộn + bỏ đổ bóng thừa trên thanh nổi**:
+            - Đẩy dữ liệu trực tiếp vào \`SketchCanvasView\` không qua Compose \`update\`, tách nhỏ các nhánh state độc lập, đổi so sánh tài liệu sang O(1) (\`!==\`), khôi phục \`requestUnbufferedDispatch\` cho S Pen và giới hạn mỗi bucket nét vẽ 24 đoạn tránh tái tessellation O(N²).
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

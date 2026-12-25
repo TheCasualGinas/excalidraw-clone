@@ -21,6 +21,7 @@ data class ShizukuSPenStatus(
     val permissionGranted: Boolean = false,
     val enabled: Boolean = false,
     val isListening: Boolean = false,
+    val pausedInForeground: Boolean = false,
     val wakeScreen: Boolean = true,
     val invertPolarity: Boolean = false,
     val activeNode: String = ""
@@ -39,6 +40,7 @@ object ShizukuSPenManager {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var service: IAppSPenShellService? = null
+    @Volatile private var appInForeground: Boolean = false
     private var listenersAdded = false
     private var lastLaunchUptimeMs = 0L
 
@@ -49,7 +51,7 @@ object ShizukuSPenManager {
 
     private val binderDead = Shizuku.OnBinderDeadListener {
         service = null
-        _status.update { it.copy(shizukuRunning = false, isListening = false, activeNode = "") }
+        _status.update { it.copy(shizukuRunning = false, isListening = false, pausedInForeground = false, activeNode = "") }
     }
 
     private val permResult = Shizuku.OnRequestPermissionResultListener { code, result ->
@@ -66,21 +68,25 @@ object ShizukuSPenManager {
             if (binder != null && binder.pingBinder()) {
                 service = IAppSPenShellService.Stub.asInterface(binder)
                 if (_status.value.enabled) {
-                    startWatchingInternal()
+                    if (appInForeground) {
+                        _status.update { it.copy(isListening = false, pausedInForeground = true) }
+                    } else {
+                        startWatchingInternal()
+                    }
                 }
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
-            _status.update { it.copy(isListening = false, activeNode = "") }
+            _status.update { it.copy(isListening = false, pausedInForeground = false, activeNode = "") }
         }
     }
 
     private val callback = object : IAppSPenCallback.Stub() {
         override fun onPenSwitch(code: String?, value: String?, rawLine: String?) {
             val st = _status.value
-            if (!st.enabled) return
+            if (!st.enabled || appInForeground) return
             if (isPenDetached(code.orEmpty(), value.orEmpty(), st.invertPolarity)) {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastLaunchUptimeMs < 650L) return
@@ -117,6 +123,23 @@ object ShizukuSPenManager {
         }
     }
 
+    /**
+     * Pauses `getevent` while Excalidraw is already on screen so 240Hz Wacom S Pen hover/draw
+     * events on `sec_e-pen` never flood the Shizuku shell process with CPU wakeups while drawing.
+     * Immediately resumes listening the moment the user leaves the app or turns off the screen.
+     */
+    fun setAppInForeground(inForeground: Boolean) {
+        if (appInForeground == inForeground) return
+        appInForeground = inForeground
+        val st = _status.value
+        if (!st.enabled || !st.shizukuRunning || !st.permissionGranted) return
+        if (inForeground) {
+            pauseWatchingForForeground()
+        } else {
+            ensureWatchingIfEnabled()
+        }
+    }
+
     fun refresh() {
         val running = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         val granted = if (running) {
@@ -140,7 +163,7 @@ object ShizukuSPenManager {
     fun setEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
-        _status.update { it.copy(enabled = enabled) }
+        _status.update { it.copy(enabled = enabled, pausedInForeground = false) }
         if (enabled) {
             refresh()
             if (_status.value.shizukuRunning && !_status.value.permissionGranted) {
@@ -174,6 +197,8 @@ object ShizukuSPenManager {
         if (!st.enabled || !st.shizukuRunning || !st.permissionGranted) return
         if (service == null) {
             bindService()
+        } else if (appInForeground) {
+            pauseWatchingForForeground()
         } else if (!st.isListening) {
             startWatchingInternal()
         }
@@ -204,17 +229,34 @@ object ShizukuSPenManager {
     private fun startWatchingInternal() {
         val svc = service ?: return
         Thread {
+            if (appInForeground || !_status.value.enabled) return@Thread
             val node = runCatching { svc.startWatching(callback) }.getOrDefault("")
             val ok = node.isNotBlank() && !node.startsWith("ERROR")
-            _status.update { it.copy(isListening = ok, activeNode = if (ok) node else "") }
+            _status.update {
+                it.copy(
+                    isListening = ok,
+                    pausedInForeground = false,
+                    activeNode = if (ok) node else ""
+                )
+            }
         }.start()
+    }
+
+    private fun pauseWatchingForForeground() {
+        val svc = service
+        _status.update { it.copy(isListening = false, pausedInForeground = true) }
+        if (svc != null) {
+            Thread {
+                runCatching { svc.stopWatching() }
+            }.start()
+        }
     }
 
     fun stopWatchingInternal() {
         val svc = service
         Thread {
             runCatching { svc?.stopWatching() }
-            _status.update { it.copy(isListening = false, activeNode = "") }
+            _status.update { it.copy(isListening = false, pausedInForeground = false, activeNode = "") }
         }.start()
     }
 

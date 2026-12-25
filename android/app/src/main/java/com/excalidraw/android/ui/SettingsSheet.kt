@@ -163,6 +163,7 @@ fun SettingsBottomSheet(
                 !shizukuStatus.shizukuRunning -> "Shizuku chưa chạy — hãy mở app Shizuku bấm Start trước"
                 !shizukuStatus.permissionGranted -> "Shizuku đang chạy — bấm Cấp quyền để kích hoạt"
                 shizukuStatus.isListening -> "ĐANG LẮNG NGHE (${shizukuStatus.activeNode}) — rút S Pen là mở ngay!"
+                shizukuStatus.pausedInForeground -> "ĐÃ SẴN SÀNG — tự động nghe ngầm khi bạn thoát app / tắt màn hình"
                 else -> "Shizuku sẵn sàng — bật công tắc bên dưới"
             }
 

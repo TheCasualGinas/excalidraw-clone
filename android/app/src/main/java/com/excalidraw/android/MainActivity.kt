@@ -369,10 +369,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuSPenManager.refresh()
+        ShizukuSPenManager.setAppInForeground(true)
     }
 
     override fun onPause() {
         super.onPause()
+        ShizukuSPenManager.setAppInForeground(false)
         if (viewModel.uiState.value.screenRoute == ScreenRoute.EDITOR) {
             val doc = viewModel.uiState.value.document
             lifecycleScope.launch(repoDispatcher) {

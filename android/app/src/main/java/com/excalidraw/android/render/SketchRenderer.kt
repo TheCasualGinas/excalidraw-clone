@@ -3,12 +3,15 @@ package com.excalidraw.android.render
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.Base64
 import android.util.LruCache
@@ -264,13 +267,100 @@ class SketchRenderer(context: Context? = null) {
         canvas.drawRoundRect(reusableRect, 4f, 4f, pageBorderPaint)
     }
 
-    private var patternBuf = FloatArray(4096)
+    private data class PatternTileKey(
+        val pattern: CanvasPattern,
+        val spacingPx: Int,
+        val isDarkTheme: Boolean,
+        val isPageMode: Boolean
+    )
 
-    private fun ensurePatternBuf(needed: Int): FloatArray {
-        if (patternBuf.size < needed) {
-            patternBuf = FloatArray(max(needed, patternBuf.size * 2))
+    private data class PatternTile(
+        val key: PatternTileKey,
+        val bitmap: Bitmap,
+        val shader: BitmapShader,
+        val tileScale: Float,
+        val spacing: Float
+    )
+
+    private var cachedPatternTile: PatternTile? = null
+    private val patternShaderPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val patternShaderMatrix = Matrix()
+
+    private fun getOrCreatePatternTile(
+        pattern: CanvasPattern,
+        spacing: Float,
+        isDarkTheme: Boolean,
+        isPageMode: Boolean
+    ): PatternTile? {
+        val spacingInt = spacing.coerceIn(
+            SketchDocument.MIN_PATTERN_SPACING,
+            SketchDocument.MAX_PATTERN_SPACING
+        ).toInt()
+        val key = PatternTileKey(pattern, spacingInt, isDarkTheme, isPageMode)
+        cachedPatternTile?.let { existing ->
+            if (existing.key == key && !existing.bitmap.isRecycled) return existing
         }
-        return patternBuf
+
+        // 2x supersampled repeating tile keeps dots & grid lines razor-sharp even when zoomed in
+        val tileScale = 2f
+        val tileW = if (pattern == CanvasPattern.LINES) 8 else max(8, (spacingInt * tileScale).toInt())
+        val tileH = max(8, (spacingInt * tileScale).toInt())
+
+        val bmp = runCatching {
+            Bitmap.createBitmap(tileW, tileH, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return null
+
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        when (pattern) {
+            CanvasPattern.DOTTED -> {
+                p.style = Paint.Style.FILL
+                p.color = if (isPageMode) {
+                    if (isDarkTheme) Color.argb(56, 255, 255, 255) else Color.argb(52, 30, 41, 59)
+                } else {
+                    if (isDarkTheme) Color.argb(46, 255, 255, 255) else Color.argb(44, 30, 30, 30)
+                }
+                val radiusWorld = if (isPageMode) {
+                    max(1.6f, min(2.7f, spacingInt * 0.048f))
+                } else {
+                    max(1.35f, min(2.4f, 1.2f + spacingInt * 0.015f))
+                }
+                c.drawCircle(tileW * 0.5f, tileH * 0.5f, radiusWorld * tileScale, p)
+            }
+
+            CanvasPattern.SQUARE -> {
+                p.style = Paint.Style.STROKE
+                p.strokeCap = Paint.Cap.BUTT
+                p.strokeWidth = 1f * tileScale
+                p.color = if (isPageMode) {
+                    if (isDarkTheme) Color.argb(32, 255, 255, 255) else Color.argb(34, 51, 65, 85)
+                } else {
+                    if (isDarkTheme) Color.argb(26, 255, 255, 255) else Color.argb(28, 30, 41, 59)
+                }
+                val half = p.strokeWidth * 0.5f
+                c.drawLine(half, 0f, half, tileH.toFloat(), p)
+                c.drawLine(0f, half, tileW.toFloat(), half, p)
+            }
+
+            CanvasPattern.LINES -> {
+                p.style = Paint.Style.STROKE
+                p.strokeCap = Paint.Cap.BUTT
+                p.strokeWidth = 1.15f * tileScale
+                p.color = if (isDarkTheme) Color.argb(42, 255, 255, 255) else Color.argb(44, 59, 130, 246)
+                val half = p.strokeWidth * 0.5f
+                c.drawLine(0f, half, tileW.toFloat(), half, p)
+            }
+
+            CanvasPattern.BLANK -> {
+                bmp.recycle()
+                return null
+            }
+        }
+
+        val shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        val created = PatternTile(key, bmp, shader, tileScale, spacingInt.toFloat())
+        cachedPatternTile = created
+        return created
     }
 
     private fun drawInfinitePattern(
@@ -289,66 +379,21 @@ class SketchRenderer(context: Context? = null) {
         val step = baseSpacing * viewport.zoom
         if (step < 12f) return
 
-        val startX = ((viewport.offsetX % step) + step) % step
-        val startY = ((viewport.offsetY % step) + step) % step
-
-        when (safePattern) {
-            CanvasPattern.DOTTED -> {
-                patternPaint.style = Paint.Style.STROKE
-                patternPaint.strokeCap = Paint.Cap.ROUND
-                val radius = max(1.2f, min(2.8f, viewport.zoom * (1.2f + baseSpacing * 0.012f)))
-                patternPaint.strokeWidth = radius * 2f
-                patternPaint.color = if (isDarkTheme) Color.argb(44, 255, 255, 255) else Color.argb(42, 30, 30, 30)
-                val cols = ((viewWidth - startX) / step).toInt() + 1
-                val rows = ((viewHeight - startY) / step).toInt() + 1
-                if (cols <= 0 || rows <= 0) return
-                val buf = ensurePatternBuf(cols * rows * 2 + 8)
-                var count = 0
-                var x = startX
-                while (x < viewWidth) {
-                    var y = startY
-                    while (y < viewHeight) {
-                        buf[count++] = x
-                        buf[count++] = y
-                        y += step
-                    }
-                    x += step
-                }
-                if (count > 0) canvas.drawPoints(buf, 0, count, patternPaint)
-            }
-
-            CanvasPattern.SQUARE -> {
-                patternPaint.style = Paint.Style.STROKE
-                patternPaint.strokeCap = Paint.Cap.BUTT
-                patternPaint.strokeWidth = 1f
-                patternPaint.color = if (isDarkTheme) Color.argb(26, 255, 255, 255) else Color.argb(28, 30, 41, 59)
-                val cols = ((viewWidth - startX) / step).toInt() + 1
-                val rows = ((viewHeight - startY) / step).toInt() + 1
-                val buf = ensurePatternBuf((max(0, cols) + max(0, rows)) * 4 + 16)
-                var count = 0
-                val vw = viewWidth.toFloat()
-                val vh = viewHeight.toFloat()
-                var x = startX
-                while (x < viewWidth) {
-                    buf[count++] = x
-                    buf[count++] = 0f
-                    buf[count++] = x
-                    buf[count++] = vh
-                    x += step
-                }
-                var y = startY
-                while (y < viewHeight) {
-                    buf[count++] = 0f
-                    buf[count++] = y
-                    buf[count++] = vw
-                    buf[count++] = y
-                    y += step
-                }
-                if (count > 0) canvas.drawLines(buf, 0, count, patternPaint)
-            }
-
-            CanvasPattern.LINES, CanvasPattern.BLANK -> Unit
+        val tile = getOrCreatePatternTile(safePattern, baseSpacing, isDarkTheme, isPageMode = false) ?: return
+        val invScale = viewport.zoom / tile.tileScale
+        patternShaderMatrix.reset()
+        patternShaderMatrix.setScale(invScale, invScale)
+        if (safePattern == CanvasPattern.DOTTED) {
+            patternShaderMatrix.postTranslate(
+                viewport.offsetX - step * 0.5f,
+                viewport.offsetY - step * 0.5f
+            )
+        } else {
+            patternShaderMatrix.postTranslate(viewport.offsetX, viewport.offsetY)
         }
+        tile.shader.setLocalMatrix(patternShaderMatrix)
+        patternShaderPaint.shader = tile.shader
+        canvas.drawRect(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat(), patternShaderPaint)
     }
 
     private fun drawPagePatternWorld(
@@ -359,80 +404,49 @@ class SketchRenderer(context: Context? = null) {
         pattern: CanvasPattern,
         patternSpacing: Float
     ) {
+        if (pattern == CanvasPattern.BLANK) return
         val spacing = patternSpacing.coerceIn(SketchDocument.MIN_PATTERN_SPACING, SketchDocument.MAX_PATTERN_SPACING)
+        val tile = getOrCreatePatternTile(pattern, spacing, isDarkTheme, isPageMode = true) ?: return
+        val invScale = 1f / tile.tileScale
+
         when (pattern) {
             CanvasPattern.BLANK -> Unit
 
             CanvasPattern.DOTTED -> {
-                patternPaint.style = Paint.Style.STROKE
-                patternPaint.strokeCap = Paint.Cap.ROUND
-                patternPaint.strokeWidth = max(3.2f, min(5.4f, spacing * 0.095f))
-                patternPaint.color = if (isDarkTheme) Color.argb(56, 255, 255, 255) else Color.argb(52, 30, 41, 59)
-                val cols = ((pageWidth - 8f) / spacing).toInt() + 1
-                val rows = ((pageHeight - 8f) / spacing).toInt() + 1
-                if (cols <= 0 || rows <= 0) return
-                val buf = ensurePatternBuf(cols * rows * 2 + 8)
-                var count = 0
-                var x = spacing
-                while (x < pageWidth - 8f) {
-                    var y = spacing
-                    while (y < pageHeight - 8f) {
-                        buf[count++] = x
-                        buf[count++] = y
-                        y += spacing
-                    }
-                    x += spacing
+                patternShaderMatrix.reset()
+                patternShaderMatrix.setScale(invScale, invScale)
+                // Center tile dot lands cleanly at (spacing, spacing), (2*spacing, spacing)...
+                patternShaderMatrix.postTranslate(tile.spacing * 0.5f, tile.spacing * 0.5f)
+                tile.shader.setLocalMatrix(patternShaderMatrix)
+                patternShaderPaint.shader = tile.shader
+                val inset = tile.spacing * 0.5f
+                if (pageWidth - 8f > inset && pageHeight - 8f > inset) {
+                    canvas.drawRect(inset, inset, pageWidth - 8f, pageHeight - 8f, patternShaderPaint)
                 }
-                if (count > 0) canvas.drawPoints(buf, 0, count, patternPaint)
             }
 
             CanvasPattern.SQUARE -> {
-                patternPaint.style = Paint.Style.STROKE
-                patternPaint.strokeCap = Paint.Cap.BUTT
-                patternPaint.strokeWidth = 1f
-                patternPaint.color = if (isDarkTheme) Color.argb(32, 255, 255, 255) else Color.argb(34, 51, 65, 85)
-                val cols = (pageWidth / spacing).toInt() + 1
-                val rows = (pageHeight / spacing).toInt() + 1
-                val buf = ensurePatternBuf((max(0, cols) + max(0, rows)) * 4 + 16)
-                var count = 0
-                var x = spacing
-                while (x < pageWidth) {
-                    buf[count++] = x
-                    buf[count++] = 0f
-                    buf[count++] = x
-                    buf[count++] = pageHeight
-                    x += spacing
-                }
-                var y = spacing
-                while (y < pageHeight) {
-                    buf[count++] = 0f
-                    buf[count++] = y
-                    buf[count++] = pageWidth
-                    buf[count++] = y
-                    y += spacing
-                }
-                if (count > 0) canvas.drawLines(buf, 0, count, patternPaint)
+                patternShaderMatrix.reset()
+                patternShaderMatrix.setScale(invScale, invScale)
+                tile.shader.setLocalMatrix(patternShaderMatrix)
+                patternShaderPaint.shader = tile.shader
+                canvas.drawRect(0f, 0f, pageWidth, pageHeight, patternShaderPaint)
             }
 
             CanvasPattern.LINES -> {
-                val topMargin = max(56f, spacing * 2f)
+                val topMargin = max(56f, tile.spacing * 2f)
+                patternShaderMatrix.reset()
+                patternShaderMatrix.setScale(invScale, invScale)
+                patternShaderMatrix.postTranslate(0f, topMargin)
+                tile.shader.setLocalMatrix(patternShaderMatrix)
+                patternShaderPaint.shader = tile.shader
+                if (pageHeight - 16f > topMargin) {
+                    canvas.drawRect(0f, topMargin, pageWidth, pageHeight - 16f, patternShaderPaint)
+                }
+                // Subtle notebook left margin line
                 patternPaint.style = Paint.Style.STROKE
                 patternPaint.strokeCap = Paint.Cap.BUTT
                 patternPaint.strokeWidth = 1.15f
-                patternPaint.color = if (isDarkTheme) Color.argb(42, 255, 255, 255) else Color.argb(44, 59, 130, 246)
-                val rows = ((pageHeight - 16f - topMargin) / spacing).toInt() + 2
-                val buf = ensurePatternBuf(max(1, rows) * 4 + 8)
-                var count = 0
-                var y = topMargin
-                while (y < pageHeight - 16f) {
-                    buf[count++] = 0f
-                    buf[count++] = y
-                    buf[count++] = pageWidth
-                    buf[count++] = y
-                    y += spacing
-                }
-                if (count > 0) canvas.drawLines(buf, 0, count, patternPaint)
-                // Subtle notebook left margin line
                 patternPaint.color = if (isDarkTheme) Color.argb(48, 248, 113, 113) else Color.argb(52, 239, 68, 68)
                 canvas.drawLine(72f, 0f, 72f, pageHeight, patternPaint)
             }
@@ -484,14 +498,20 @@ class SketchRenderer(context: Context? = null) {
     /** Pre-built quantized-width path buckets for O(1) FreeDraw replay in RenderNodes & live ink. */
     class FreeDrawPathBucket(
         var strokeWidth: Float = 0f,
-        val path: Path = Path()
+        val path: Path = Path(),
+        var segmentCount: Int = 0
     )
 
     /**
-     * O(1) incremental live stroke builder: appends each incoming S Pen sample directly onto
-     * pooled Path buckets so onDraw never re-iterates past stroke points during ACTION_MOVE.
+     * O(1) incremental live stroke builder: appends each incoming S Pen sample onto pooled Path
+     * buckets capped at 24 segments each so completed buckets stay immutable in Skia's GPU cache
+     * (preventing O(N^2) per-frame path re-tessellation on long strokes).
      */
     class LiveStrokePathBuilder {
+        private companion object {
+            const val MAX_SEGMENTS_PER_BUCKET = 24
+        }
+
         val buckets = ArrayList<FreeDrawPathBucket>(16)
         var activeBucketCount: Int = 0
             private set
@@ -546,16 +566,22 @@ class SketchRenderer(context: Context? = null) {
             val rawW = max(1f, baseStrokeWidth * (0.45f + smoothedPressure.coerceIn(0.05f, 1f) * 0.95f))
             val quantizedW = kotlin.math.round(rawW * 1.5f) / 1.5f
 
-            if (activeBucketCount == 0 || quantizedW != currentBucketWidth) {
+            val curBucket = if (activeBucketCount > 0) buckets[activeBucketCount - 1] else null
+            if (curBucket == null ||
+                quantizedW != currentBucketWidth ||
+                curBucket.segmentCount >= MAX_SEGMENTS_PER_BUCKET
+            ) {
                 val bucket = obtainBucket(activeBucketCount)
                 bucket.strokeWidth = quantizedW
+                bucket.segmentCount = 1
                 bucket.path.reset()
                 bucket.path.moveTo(prevMidX, prevMidY)
                 bucket.path.quadTo(prevX, prevY, midX, midY)
                 activeBucketCount++
                 currentBucketWidth = quantizedW
             } else {
-                buckets[activeBucketCount - 1].path.quadTo(prevX, prevY, midX, midY)
+                curBucket.path.quadTo(prevX, prevY, midX, midY)
+                curBucket.segmentCount++
             }
 
             prevX = x
