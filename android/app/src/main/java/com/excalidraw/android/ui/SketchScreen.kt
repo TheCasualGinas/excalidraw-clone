@@ -475,11 +475,11 @@ fun SketchScreen(
                         onFillColor = { viewModel.setFillColor(it) },
                         onFillStyle = { viewModel.setFillStyle(it) },
                         onStrokeWidth = { viewModel.setStrokeWidth(it) },
-                        onStrokeSmoothing = { viewModel.setStrokeSmoothing(it) },
                         onStrokeStyle = { viewModel.setStrokeStyle(it) },
                         onToggleRoughness = { viewModel.toggleRoughness() },
                         onSelectCanvasMode = { viewModel.setCanvasMode(it) },
                         onSelectCanvasPattern = { viewModel.setCanvasPattern(it) },
+                        onPatternSpacing = { viewModel.setPatternSpacing(it) },
                         onOpenPageSize = {
                             showStylePanel = false
                             showPageSizeDialog = true
@@ -969,11 +969,11 @@ private fun CompactStylePanel(
     onFillColor: (Int) -> Unit,
     onFillStyle: (FillStyle) -> Unit,
     onStrokeWidth: (Float) -> Unit,
-    onStrokeSmoothing: (Float) -> Unit,
     onStrokeStyle: (StrokeStyle) -> Unit,
     onToggleRoughness: () -> Unit,
     onSelectCanvasMode: (CanvasMode) -> Unit,
     onSelectCanvasPattern: (CanvasPattern) -> Unit,
+    onPatternSpacing: (Float) -> Unit,
     onOpenPageSize: () -> Unit,
     onResetZoom: () -> Unit,
     onClose: () -> Unit
@@ -1068,30 +1068,6 @@ private fun CompactStylePanel(
                 )
             }
 
-            // Procreate-style StreamLine (0% = zero lag, 25% = natural writing, 70%+ = silky curves)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Độ mượt", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(56.dp))
-                Slider(
-                    value = uiState.gestureSettings.strokeSmoothing,
-                    onValueChange = onStrokeSmoothing,
-                    valueRange = 0f..1f,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(28.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "${(uiState.gestureSettings.strokeSmoothing * 100f).roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.width(36.dp)
-                )
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1171,6 +1147,31 @@ private fun CompactStylePanel(
                         selected = pattern == pat,
                         onClick = { onSelectCanvasPattern(pat) },
                         label = { Text(pat.displayLabel(), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            if (pattern != CanvasPattern.BLANK) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Cỡ ô nền", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(58.dp))
+                    Slider(
+                        value = uiState.document.patternSpacing,
+                        onValueChange = onPatternSpacing,
+                        valueRange = com.excalidraw.android.model.SketchDocument.MIN_PATTERN_SPACING..com.excalidraw.android.model.SketchDocument.MAX_PATTERN_SPACING,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${uiState.document.patternSpacing.roundToInt()}px",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.width(40.dp)
                     )
                 }
             }

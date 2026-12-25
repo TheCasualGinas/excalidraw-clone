@@ -105,9 +105,7 @@ data class GestureSettings(
     /** S Pen side button behavior: defaults to click-to-toggle Pen <-> Eraser. */
     val sPenButtonMode: SPenButtonMode = SPenButtonMode.TOGGLE_PEN_ERASER,
     /** Procreate-style QuickShape: draw freehand and hold still to snap to Line / Ellipse / Rect / Triangle. */
-    val quickShapeEnabled: Boolean = true,
-    /** Procreate-style StreamLine stroke stabilization (0.0 = zero spatial lag, 0.25 = natural, 0.8 = ultra-smooth). */
-    val strokeSmoothing: Float = 0.25f
+    val quickShapeEnabled: Boolean = true
 ) {
     companion object {
         val oneFingerDragOptions = listOf(
@@ -464,6 +462,7 @@ data class SketchDocument(
     val isDarkTheme: Boolean = false,
     val canvasMode: CanvasMode = CanvasMode.INFINITE,
     val canvasPattern: CanvasPattern = CanvasPattern.DOTTED,
+    val patternSpacing: Float = DEFAULT_PATTERN_SPACING,
     val pageWidth: Float = DEFAULT_PAGE_WIDTH,
     val pageHeight: Float = DEFAULT_PAGE_HEIGHT,
     val layers: List<Layer> = listOf(
@@ -593,6 +592,9 @@ data class SketchDocument(
         const val DEFAULT_PAGE_HEIGHT = 1166f
         const val PAGE_VERTICAL_GAP = 48f
         const val DEFAULT_PAGE_MODE_COUNT = 10
+        const val DEFAULT_PATTERN_SPACING = 36f
+        const val MIN_PATTERN_SPACING = 16f
+        const val MAX_PATTERN_SPACING = 120f
 
         fun createNew(
             title: String,

@@ -59,6 +59,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
     private data class BackgroundSig(
         val canvasMode: CanvasMode,
         val pattern: CanvasPattern,
+        val patternSpacing: Float,
         val isDarkTheme: Boolean,
         val backgroundColor: Int,
         val pageWidth: Float,
@@ -163,6 +164,7 @@ class LayerCacheManager(private val renderer: SketchRenderer) {
         val nextBgSig = BackgroundSig(
             canvasMode = document.canvasMode,
             pattern = document.effectivePattern,
+            patternSpacing = document.patternSpacing,
             isDarkTheme = document.isDarkTheme,
             backgroundColor = document.backgroundColor,
             pageWidth = document.pageWidth,

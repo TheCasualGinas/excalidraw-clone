@@ -351,9 +351,35 @@ class SketchViewModel : ViewModel() {
         val clampedH = height.coerceIn(300f, 4800f)
         val current = _uiState.value.document
         if (current.pageWidth == clampedW && current.pageHeight == clampedH) return
+        val fittedPages = current.pages.map { page ->
+            page.copy(
+                layers = page.layers.map { layer ->
+                    val fitted = com.excalidraw.android.canvas.PageAutoFitter.fitAllElementsIntoPage(
+                        elements = layer.elements,
+                        pageWidth = clampedW,
+                        pageHeight = clampedH
+                    )
+                    if (fitted === layer.elements) layer else layer.copy(elements = fitted, revision = nextRevision())
+                }
+            )
+        }
+        val activePageLayers = if (fittedPages.isNotEmpty()) {
+            fittedPages[current.currentPageIndex.coerceIn(0, fittedPages.lastIndex)].layers
+        } else {
+            current.layers.map { layer ->
+                val fitted = com.excalidraw.android.canvas.PageAutoFitter.fitAllElementsIntoPage(
+                    elements = layer.elements,
+                    pageWidth = clampedW,
+                    pageHeight = clampedH
+                )
+                if (fitted === layer.elements) layer else layer.copy(elements = fitted, revision = nextRevision())
+            }
+        }
         val nextDoc = current.copy(
             pageWidth = clampedW,
             pageHeight = clampedH,
+            pages = fittedPages,
+            layers = activePageLayers,
             updatedAt = System.currentTimeMillis()
         )
         commitDocumentMutation(nextDoc)
@@ -388,6 +414,15 @@ class SketchViewModel : ViewModel() {
         onDocumentAutoSaveRequested?.invoke(nextDoc)
     }
 
+    fun setPatternSpacing(spacing: Float) {
+        val clamped = spacing.coerceIn(SketchDocument.MIN_PATTERN_SPACING, SketchDocument.MAX_PATTERN_SPACING)
+        val current = _uiState.value.document
+        if (current.patternSpacing == clamped) return
+        val nextDoc = current.copy(patternSpacing = clamped)
+        _uiState.update { it.copy(document = nextDoc) }
+        onDocumentAutoSaveRequested?.invoke(nextDoc)
+    }
+
     fun setStrokeColor(color: Int) {
         _uiState.update { it.copy(strokeColor = color) }
     }
@@ -409,13 +444,6 @@ class SketchViewModel : ViewModel() {
 
     fun setStrokeWidth(width: Float) {
         _uiState.update { it.copy(strokeWidth = width.coerceIn(1.5f, 24f)) }
-    }
-
-    fun setStrokeSmoothing(smoothing: Float) {
-        val clamped = smoothing.coerceIn(0f, 1f)
-        val nextGestures = _uiState.value.gestureSettings.copy(strokeSmoothing = clamped)
-        _uiState.update { it.copy(gestureSettings = nextGestures) }
-        onPreferencesChanged?.invoke(_uiState.value.themePreference, nextGestures)
     }
 
     fun setStrokeStyle(style: StrokeStyle) {
@@ -456,7 +484,17 @@ class SketchViewModel : ViewModel() {
 
         val updatedLayers = doc.layers.map { layer ->
             if (layer.id == active.id) {
-                layer.copy(elements = layer.elements + element, revision = nextRevision())
+                val nextElements = if (doc.canvasMode == CanvasMode.PAGE) {
+                    com.excalidraw.android.canvas.PageAutoFitter.fitNewElementIntoPage(
+                        existingElements = layer.elements,
+                        newElement = element,
+                        pageWidth = doc.pageWidth,
+                        pageHeight = doc.pageHeight
+                    )
+                } else {
+                    layer.elements + element
+                }
+                layer.copy(elements = nextElements, revision = nextRevision())
             } else {
                 layer
             }
@@ -651,20 +689,25 @@ class SketchViewModel : ViewModel() {
             if (layer.id != active.id) {
                 layer
             } else if (editing != null) {
-                layer.copy(
-                    elements = layer.elements.map { el ->
-                        if (el.id == editing.id) {
-                            editing.copy(
-                                text = trimmed,
-                                fontSize = fontSize,
-                                width = measuredWidth,
-                                height = measuredHeight,
-                                strokeColor = _uiState.value.strokeColor
-                            )
-                        } else el
-                    },
-                    revision = nextRevision()
+                val edited = editing.copy(
+                    text = trimmed,
+                    fontSize = fontSize,
+                    width = measuredWidth,
+                    height = measuredHeight,
+                    strokeColor = _uiState.value.strokeColor
                 )
+                val others = layer.elements.filterNot { it.id == editing.id }
+                val nextEls = if (doc.canvasMode == CanvasMode.PAGE) {
+                    com.excalidraw.android.canvas.PageAutoFitter.fitNewElementIntoPage(
+                        existingElements = others,
+                        newElement = edited,
+                        pageWidth = doc.pageWidth,
+                        pageHeight = doc.pageHeight
+                    )
+                } else {
+                    layer.elements.map { el -> if (el.id == editing.id) edited else el }
+                }
+                layer.copy(elements = nextEls, revision = nextRevision())
             } else {
                 val newText = SketchElement.Text(
                     x = req.worldX,
@@ -675,7 +718,17 @@ class SketchViewModel : ViewModel() {
                     fontSize = fontSize,
                     strokeColor = _uiState.value.strokeColor
                 )
-                layer.copy(elements = layer.elements + newText, revision = nextRevision())
+                val nextEls = if (doc.canvasMode == CanvasMode.PAGE) {
+                    com.excalidraw.android.canvas.PageAutoFitter.fitNewElementIntoPage(
+                        existingElements = layer.elements,
+                        newElement = newText,
+                        pageWidth = doc.pageWidth,
+                        pageHeight = doc.pageHeight
+                    )
+                } else {
+                    layer.elements + newText
+                }
+                layer.copy(elements = nextEls, revision = nextRevision())
             }
         }
         commitDocumentMutation(doc.withUpdatedActivePage(newLayers = updatedLayers))

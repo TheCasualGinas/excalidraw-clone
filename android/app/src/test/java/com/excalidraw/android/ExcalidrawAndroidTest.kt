@@ -582,56 +582,73 @@ class ExcalidrawAndroidTest {
     }
 
     @Test
-    fun strokeSmootherReducesJitterAndPreservesSharpCorners() {
-        // 1. At streamline = 0f -> zero spatial lag (filtered x/y equals raw x/y exactly)
-        val zeroFilter = com.excalidraw.android.canvas.OneEuroStreamLineFilter()
-        zeroFilter.reset(10f, 20f, 0.5f, 1000L)
-        val p0 = zeroFilter.filter(42f, 75f, 0.8f, 1016L, streamline = 0f, zoom = 1f)
-        assertEquals(42f, p0.x, 0.001f)
-        assertEquals(75f, p0.y, 0.001f)
-
-        // 2. At high streamline (0.75f) on a jittery horizontal line -> Y jitter variance drops dramatically & catch-up tail reaches final point
-        val filter = com.excalidraw.android.canvas.OneEuroStreamLineFilter()
-        filter.reset(0f, 100f, 0.5f, 1000L)
-        val rawPts = ArrayList<SketchPoint>()
-        val filteredPts = ArrayList<SketchPoint>()
-        rawPts.add(SketchPoint(0f, 100f, 0.5f))
-        filteredPts.add(SketchPoint(0f, 100f, 0.5f))
-        for (i in 1..24) {
-            val jitter = if (i % 2 == 0) 6f else -6f
-            val rx = i * 8f
-            val ry = 100f + jitter
-            rawPts.add(SketchPoint(rx, ry, 0.5f))
-            filteredPts.add(filter.filter(rx, ry, 0.5f, 1000L + i * 16L, streamline = 0.75f, zoom = 1f))
-        }
-        val rawAvgErr = rawPts.map { kotlin.math.abs(it.y - 100f) }.average()
-        val filteredAvgErr = filteredPts.map { kotlin.math.abs(it.y - 100f) }.average()
-        assertTrue("Expected filtered error ($filteredAvgErr) < raw error ($rawAvgErr)", filteredAvgErr < rawAvgErr * 0.65)
-
-        val tail = filter.buildCatchUpTail(zoom = 1f)
-        assertTrue(tail.isNotEmpty())
-        assertEquals(rawPts.last().x, tail.last().x, 0.01f)
-        assertEquals(rawPts.last().y, tail.last().y, 0.01f)
-
-        // 3. Post-stroke smoothing reduces jitter on smooth lines while preserving sharp V corners (like letters M/W/7)
-        val sharpV = listOf(
-            SketchPoint(0f, 0f, 0.5f),
-            SketchPoint(25f, 50f, 0.5f),
-            SketchPoint(50f, 100f, 0.5f), // sharp apex
-            SketchPoint(75f, 50f, 0.5f),
-            SketchPoint(100f, 0f, 0.5f)
-        )
-        val smoothedV = com.excalidraw.android.canvas.StrokeSmoother.postSmoothStroke(sharpV, streamline = 0.6f, zoom = 1f)
-        val apex = smoothedV.maxBy { it.y }
-        assertEquals(50f, apex.x, 1.5f)
-        assertEquals(100f, apex.y, 1.5f)
-
-        // 4. ViewModel updates & clamps strokeSmoothing cleanly
+    fun pageAutoFitterShrinksOverflowingWritingAndPatternSpacingPersists() {
         val vm = SketchViewModel()
-        assertEquals(0.25f, vm.uiState.value.gestureSettings.strokeSmoothing, 0.001f)
-        vm.setStrokeSmoothing(0.8f)
-        assertEquals(0.8f, vm.uiState.value.gestureSettings.strokeSmoothing, 0.001f)
-        vm.setStrokeSmoothing(5.0f)
-        assertEquals(1.0f, vm.uiState.value.gestureSettings.strokeSmoothing, 0.001f)
+        vm.setCanvasMode(CanvasMode.PAGE)
+        val pageW = vm.uiState.value.document.pageWidth // 824f
+        val pageH = vm.uiState.value.document.pageHeight // 1166f
+
+        // 1. Write a handwritten line ("Xin chào") whose last stroke spills past pageW (x=960)
+        val strokeXin = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(100f, 120f), SketchPoint(420f, 190f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        val strokeChaoOverflow = SketchElement.FreeDraw.fromWorldPoints(
+            listOf(SketchPoint(460f, 125f), SketchPoint(960f, 195f)),
+            strokeColor = 0xFF1E1E1E.toInt(),
+            strokeWidth = 4f
+        )
+        vm.addElementToActiveLayer(strokeXin)
+        vm.addElementToActiveLayer(strokeChaoOverflow)
+
+        val fittedElements = vm.uiState.value.document.activeLayer.elements
+        assertEquals(2, fittedElements.size)
+        for (el in fittedElements) {
+            val b = el.boundingBox()
+            assertTrue("Expected left >= 10, got ${b.left}", b.left >= 10f)
+            assertTrue("Expected right <= $pageW, got ${b.right}", b.right <= pageW)
+            assertTrue("Expected top >= 10, got ${b.top}", b.top >= 10f)
+            assertTrue("Expected bottom <= $pageH, got ${b.bottom}", b.bottom <= pageH)
+        }
+
+        // 2. Typed Text wider than remaining page width shrinks fontSize to fit neatly inside page
+        val wideText = SketchElement.Text(
+            x = 200f,
+            y = 300f,
+            width = 900f,
+            height = 48f,
+            text = "Dòng chữ rất dài tràn ra khỏi trang",
+            fontSize = 36f,
+            strokeColor = 0xFF1E1E1E.toInt()
+        )
+        val fittedWithText = com.excalidraw.android.canvas.PageAutoFitter.fitNewElementIntoPage(
+            existingElements = emptyList(),
+            newElement = wideText,
+            pageWidth = pageW,
+            pageHeight = pageH
+        )
+        val fittedText = fittedWithText.first() as SketchElement.Text
+        assertTrue(fittedText.fontSize < 36f)
+        assertTrue(fittedText.boundingBox().right <= pageW)
+
+        // 3. Narrowing page width via setPageSize auto-fits existing elements into the narrower page
+        vm.setPageSize(480f, 900f)
+        for (el in vm.uiState.value.document.activeLayer.elements) {
+            assertTrue(el.boundingBox().right <= 480f)
+            assertTrue(el.boundingBox().bottom <= 900f)
+        }
+
+        // 4. Pattern spacing adjusts, clamps cleanly, and survives native JSON round-trip
+        vm.setPatternSpacing(72f)
+        assertEquals(72f, vm.uiState.value.document.patternSpacing, 0.01f)
+        val jsonStr = ExcalidrawCodec.exportNativeProject(vm.uiState.value.document)
+        val restored = ExcalidrawCodec.importFromJson(jsonStr)
+        assertEquals(72f, restored.patternSpacing, 0.01f)
+
+        vm.setPatternSpacing(999f)
+        assertEquals(SketchDocument.MAX_PATTERN_SPACING, vm.uiState.value.document.patternSpacing, 0.01f)
+        vm.setPatternSpacing(2f)
+        assertEquals(SketchDocument.MIN_PATTERN_SPACING, vm.uiState.value.document.patternSpacing, 0.01f)
     }
 }

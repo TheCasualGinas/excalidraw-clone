@@ -70,11 +70,13 @@ jobs:
 
           cat <<EOF > /tmp/release-notes.md
           ### Excalidraw Clone Android ${TAG}
-          - **Đường nét mượt như Procreate (Smooth Ink Engine — không tụt FPS)**:
-            - **Vẽ nét dạng dải liền (Filled Ribbon Outline)** kiểu Procreate / Perfect Freehand: thân nét chuyển độ dày theo lực nhấn S Pen hoàn toàn liên tục, bo tròn 2 đầu & góc cua mượt, chỉ tốn **1 lệnh vẽ GPU duy nhất** cho mỗi nét (nhẹ và mượt hơn cả v0.7.1).
-            - **Bộ lọc chống rung thích ứng theo tốc độ (One-Euro + StreamLine)**: khi kéo chậm dễ rung tay thì lọc đằm nét, khi viết chữ nhanh tự động bám sát ngòi bút để tránh trễ đuôi, cộng thêm tự vuốt bắt kịp điểm nhấc bút để không bị cụt nét.
-            - **Làm mượt hậu kỳ bảo toàn góc nhọn (Zero-delay)**: vừa nhấc bút lên các đoạn rung vi mô tự vuốt tròn êm ái nhưng vẫn giữ nguyên các góc nhọn khi viết chữ (\`M\`, \`W\`, \`7\`, dấu tiếng Việt).
-            - **Thanh trượt \`Độ mượt (0% – 100%)\`** ngay trong bảng chỉnh nét bút (mặc định \`25%\` cho viết chữ tự nhiên; kéo về \`0%\` nếu muốn trễ = 0 tuyệt đối, kéo lên \`60%–85%\` khi đi nét vẽ cong siêu mượt).
+          - **Gỡ bỏ hoàn toàn bộ lọc làm mượt / Filled Ribbon của v0.8.0**:
+            - Khôi phục nguyên bản engine vẽ siêu nhẹ, không độ trễ của \`v0.7.1\` (GPU \`RenderNode\` + \`LiveStrokePathBuilder\` O(1) + APK gọn **1.5 MB**).
+          - **Tự động thu nhỏ chữ viết tay & văn bản vào gọn trong Page (Page Mode)**:
+            - Khi viết chữ tay hoặc gõ chữ bị tràn ra mép phải / mép dưới của trang, app tự động thu nhỏ đều cả dòng chữ vào gọn trong khung trang (giữ đúng tỉ lệ chữ & nét bút, hỗ trợ 1 chạm Undo).
+            - Khi thu hẹp kích thước trang (Page Width / Height), nội dung có sẵn cũng tự co gọn vừa vào trang mới.
+          - **Tùy chỉnh độ rộng Pattern (Cỡ ô nền `16px – 120px`)**:
+            - Thêm thanh trượt **Cỡ ô nền** ngay trong bảng chỉnh bút (dưới mục chọn Dotted / Square / Lines) giúp tăng giảm độ rộng chấm, ô vuông, hoặc khoảng cách dòng kẻ trực tiếp và lưu riêng cho từng dự án.
 
           ### App thử nghiệm đi kèm: S Pen Launch Lab (${LAB_TAG})
           - File \`spen-launch-lab-${LAB_TAG}.apk\` (công cụ chẩn đoán độc lập giữ lại để test phần cứng S Pen).

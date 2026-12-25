@@ -77,7 +77,8 @@ object ExportEngine {
                 backgroundColor = document.backgroundColor,
                 isDarkTheme = document.isDarkTheme,
                 pattern = document.effectivePattern,
-                drawShadow = false
+                drawShadow = false,
+                patternSpacing = document.patternSpacing
             )
             canvas.clipRect(0f, 0f, document.pageWidth, document.pageHeight)
         }
@@ -158,33 +159,34 @@ object ExportEngine {
 
     private fun appendPagePatternSvg(sb: StringBuilder, doc: SketchDocument) {
         val stroke = if (doc.isDarkTheme) "#ffffff" else "#334155"
+        val spacing = doc.patternSpacing.coerceIn(SketchDocument.MIN_PATTERN_SPACING, SketchDocument.MAX_PATTERN_SPACING)
         when (doc.effectivePattern) {
             CanvasPattern.BLANK -> Unit
             CanvasPattern.DOTTED -> {
                 sb.append("  <g id=\"page-pattern-dotted\" fill=\"$stroke\" opacity=\"0.22\">\n")
-                var x = 32f
+                var x = spacing
                 while (x < doc.pageWidth - 8f) {
-                    var y = 32f
+                    var y = spacing
                     while (y < doc.pageHeight - 8f) {
                         sb.append(String.format(Locale.US, "    <circle cx=\"%.1f\" cy=\"%.1f\" r=\"1.6\" />\n", x, y))
-                        y += 32f
+                        y += spacing
                     }
-                    x += 32f
+                    x += spacing
                 }
                 sb.append("  </g>\n")
             }
 
             CanvasPattern.SQUARE -> {
                 sb.append("  <g id=\"page-pattern-square\" stroke=\"$stroke\" stroke-width=\"1\" opacity=\"0.14\">\n")
-                var x = 32f
+                var x = spacing
                 while (x < doc.pageWidth) {
                     sb.append(String.format(Locale.US, "    <line x1=\"%.1f\" y1=\"0\" x2=\"%.1f\" y2=\"%.1f\" />\n", x, x, doc.pageHeight))
-                    x += 32f
+                    x += spacing
                 }
-                var y = 32f
+                var y = spacing
                 while (y < doc.pageHeight) {
                     sb.append(String.format(Locale.US, "    <line x1=\"0\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" />\n", y, doc.pageWidth, y))
-                    y += 32f
+                    y += spacing
                 }
                 sb.append("  </g>\n")
             }
@@ -192,10 +194,10 @@ object ExportEngine {
             CanvasPattern.LINES -> {
                 val lineColor = if (doc.isDarkTheme) "#ffffff" else "#3b82f6"
                 sb.append("  <g id=\"page-pattern-lines\" stroke=\"$lineColor\" stroke-width=\"1.1\" opacity=\"0.18\">\n")
-                var y = 76f
+                var y = max(56f, spacing * 2f)
                 while (y < doc.pageHeight - 16f) {
                     sb.append(String.format(Locale.US, "    <line x1=\"0\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" />\n", y, doc.pageWidth, y))
-                    y += 38f
+                    y += spacing
                 }
                 sb.append(String.format(Locale.US, "    <line x1=\"72\" y1=\"0\" x2=\"72\" y2=\"%.1f\" stroke=\"#ef4444\" />\n", doc.pageHeight))
                 sb.append("  </g>\n")

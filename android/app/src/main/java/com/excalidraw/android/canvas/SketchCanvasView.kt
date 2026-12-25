@@ -91,7 +91,6 @@ class SketchCanvasView(
 
     private val liveFreeDrawPoints = ArrayList<SketchPoint>(256)
     private val liveStrokeBuilder = SketchRenderer.LiveStrokePathBuilder()
-    private val strokeFilter = OneEuroStreamLineFilter()
     /** Optimistic local stroke kept drawn between ACTION_UP and ViewModel document sync so pen lift never flickers. */
     private var pendingCommittedElement: SketchElement? = null
     private var liveShapePreview: SketchElement.Shape? = null
@@ -118,7 +117,6 @@ class SketchCanvasView(
         quickShapeDragOriginWorldY = lastPt?.y ?: screenToPageLocalY(quickShapeHoldAnchorScreenY)
         liveFreeDrawPoints.clear()
         liveStrokeBuilder.clear()
-        strokeFilter.clear()
         interaction = Interaction.QUICK_SHAPE_EDIT
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         postDelayed(quickShapeRegularizeRunnable, 480L)
@@ -567,7 +565,6 @@ class SketchCanvasView(
                         interaction = Interaction.DRAW_PEN
                         liveFreeDrawPoints.clear()
                         clearQuickShape()
-                        strokeFilter.reset(wx, wy, pressure, event.eventTime)
                         liveFreeDrawPoints.add(SketchPoint(wx, wy, pressure))
                         liveStrokeBuilder.start(wx, wy, pressure)
                         quickShapeHoldAnchorScreenX = event.x
@@ -663,7 +660,6 @@ class SketchCanvasView(
                             clearQuickShape()
                             liveFreeDrawPoints.clear()
                             liveStrokeBuilder.clear()
-                            strokeFilter.clear()
                             interaction = Interaction.ERASE
                             val wx = viewport.screenToWorldX(event.x)
                             val wy = screenToPageLocalY(event.y)
@@ -678,11 +674,11 @@ class SketchCanvasView(
                             val hx = viewport.screenToWorldX(event.getHistoricalX(0, h))
                             val hy = screenToPageLocalY(event.getHistoricalY(0, h))
                             val hp = if (isStylus) event.getHistoricalPressure(0, h).coerceIn(0.05f, 1f) else 0.5f
-                            appendLivePointFiltered(hx, hy, hp, event.getHistoricalEventTime(h))
+                            appendLivePointFiltered(hx, hy, hp)
                         }
                         val wx = viewport.screenToWorldX(event.x)
                         val wy = screenToPageLocalY(event.y)
-                        appendLivePointFiltered(wx, wy, extractPressure(event, isStylus), event.eventTime)
+                        appendLivePointFiltered(wx, wy, extractPressure(event, isStylus))
 
                         if (gestureSettings.quickShapeEnabled) {
                             val movedFromAnchor = hypot(
@@ -804,17 +800,8 @@ class SketchCanvasView(
                     Interaction.DRAW_PEN -> {
                         clearQuickShape()
                         if (liveFreeDrawPoints.isNotEmpty() && action == MotionEvent.ACTION_UP) {
-                            val tail = strokeFilter.buildCatchUpTail(viewport.zoom)
-                            if (tail.isNotEmpty()) {
-                                liveFreeDrawPoints.addAll(tail)
-                            }
-                            val refined = StrokeSmoother.postSmoothStroke(
-                                points = liveFreeDrawPoints,
-                                streamline = gestureSettings.strokeSmoothing,
-                                zoom = viewport.zoom
-                            )
                             val el = SketchElement.FreeDraw.fromWorldPoints(
-                                worldPoints = refined,
+                                worldPoints = liveFreeDrawPoints.toList(),
                                 strokeColor = strokeColor,
                                 strokeWidth = strokeWidth,
                                 opacity = 1f,
@@ -822,14 +809,12 @@ class SketchCanvasView(
                             )
                             liveFreeDrawPoints.clear()
                             liveStrokeBuilder.clear()
-                            strokeFilter.clear()
                             interaction = Interaction.NONE
                             pendingCommittedElement = el
                             onElementCommitted?.invoke(el)
                         } else {
                             liveFreeDrawPoints.clear()
                             liveStrokeBuilder.clear()
-                            strokeFilter.clear()
                             interaction = Interaction.NONE
                         }
                     }
@@ -977,22 +962,14 @@ class SketchCanvasView(
         }
     }
 
-    private fun appendLivePointFiltered(wx: Float, wy: Float, pressure: Float, eventTimeMs: Long) {
-        val filtered = strokeFilter.filter(
-            wx = wx,
-            wy = wy,
-            p = pressure,
-            timestampMs = eventTimeMs,
-            streamline = gestureSettings.strokeSmoothing,
-            zoom = viewport.zoom
-        )
-        val minDist = 1.4f / viewport.zoom
+    private fun appendLivePointFiltered(wx: Float, wy: Float, pressure: Float) {
+        val minDist = 1.6f / viewport.zoom
         if (liveFreeDrawPoints.isNotEmpty()) {
             val last = liveFreeDrawPoints.last()
-            if (hypot(filtered.x - last.x, filtered.y - last.y) < minDist) return
+            if (hypot(wx - last.x, wy - last.y) < minDist) return
         }
-        liveFreeDrawPoints.add(filtered)
-        liveStrokeBuilder.addPoint(filtered.x, filtered.y, filtered.pressure, strokeWidth)
+        liveFreeDrawPoints.add(SketchPoint(wx, wy, pressure))
+        liveStrokeBuilder.addPoint(wx, wy, pressure, strokeWidth)
     }
 
     private fun beginPanZoom(event: MotionEvent) {
@@ -1093,7 +1070,6 @@ class SketchCanvasView(
         clearQuickShape()
         liveFreeDrawPoints.clear()
         liveStrokeBuilder.clear()
-        strokeFilter.clear()
         liveShapePreview = null
         liveLinearPreview = null
         if (pendingEraseIds.isNotEmpty()) {
